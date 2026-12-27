@@ -1,0 +1,182 @@
+# Änderungen am EM4 Dispatch Hub
+
+Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
+
+## 2.13.0
+
+### Neu
+- Die Seite Neuigkeiten ist neu aufgebaut: nach Monaten sortiert, filterbar nach Submod und Hub, mit Kennzeichnung, was neu und was installiert ist.
+- Die Änderungen am Hub stehen jetzt auf Deutsch da, auch rückwirkend bis Version 2.0.0.
+- Elbstadt hat ein neues Titelbild, neue Bilder in der Beschreibung und einen neuen Text.
+
+### Verbessert
+- In der Seitenleiste steht die Version des Submods als farbige Marke unter dem Namen: grün ist aktuell, gelb heißt Update, grau ist nicht installiert.
+- Abschnitte in den Änderungen haben eigene Symbole und sind leichter zu überfliegen.
+
+## 2.12.0
+
+### Neu
+- Der Hub heißt jetzt EM4 Dispatch Hub. Seine Exe benennt er beim ersten Start selbst um.
+- Der Submod heißt jetzt Elbstadt. Sein Ordner zieht beim ersten Update um, geladen wird nur, was sich geändert hat.
+- Jede Mod vom Server hat ihre eigene Seite mit Bild, Beschreibung und Änderungen.
+- Neben "Spiel starten" wechselst du die Mod. Leitstelle und Spiel stellen sich dabei zusammen um.
+
+## 2.11.2
+
+### Behoben
+- Der Leitstellenmodus startet auch in AUBMP, wenn die Config des Submods gewählt ist.
+- Der Hub merkt sich seine Config getrennt von der `EmLst.exe` aus AUBMP.
+
+## 2.11.1
+
+### Behoben
+- Alarme gehen nicht mehr verloren, wenn das Spiel genau in dem Moment liest, in dem der Hub schreibt.
+
+## 2.11.0
+
+### Neu
+- Stürzt das Spiel während einer Sitzung ab, schickt der Hub die letzten 2 MB des Spiel-Logs an den Betreiber. Spielernamen, Benutzerpfade und IP-Adressen nimmt er vorher heraus.
+
+## 2.10.0
+
+### Verbessert
+- Testversionen, die Stabil übersprungen hat, stehen jetzt mit ihrem Kanal in der Liste der Änderungen.
+
+## 2.9.0
+
+### Neu
+- Eine neue Mod-Version wird in drei Schritten veröffentlicht: prüfen, beschreiben, hochladen.
+
+### Verbessert
+- Hub und Leitstelle tauschen ihre Daten in einer Anfrage aus, vorher waren es mehrere. Bei einem Serverfehler behält der Hub die Daten und schickt sie später.
+
+## 2.8.1
+
+### Behoben
+- Neue Fahrzeuge kommen in der Leitstelle an, ohne dass du den Hub neu startest. Er liest die Config bei jedem neuen Code noch einmal.
+
+## 2.8.0
+
+### Neu
+- Anmeldung mit Discord: Mit der passenden Rolle siehst du private Kanäle ohne Zugangscode.
+
+### Behoben
+- Das Fenster zum Veröffentlichen lässt sich scrollen, wenn es nicht ganz auf den Bildschirm passt.
+
+## 2.7.0
+
+### Neu
+- Die Seiten stehen jetzt links in einer Leiste.
+- Neue Seite Neuigkeiten mit den Änderungen am Submod und am Hub.
+- Änderungen können Abschnitte, Aufzählungen und fette Stellen haben.
+
+## 2.6.6
+
+### Behoben
+- Debug-Kopien von EM4 und Reste von Werkzeugen landen nicht mehr in veröffentlichten Mods.
+
+## 2.6.5
+
+### Neu
+- Der Hub prüft, ob die GUI von AUBMP installiert ist.
+- Neue Versionen des Hubs werden im Discord angekündigt.
+
+## 2.6.4
+
+### Neu
+- Neues Hintergrundbild und ein Knopf zum Discord.
+
+## 2.6.3
+
+### Behoben
+- Hält ein anderes Programm den alten Submod-Ordner offen, installiert der Hub den Submod frisch in den neuen.
+
+## 2.6.2
+
+### Behoben
+- Lange Statuszeilen brechen um und laufen nicht mehr aus dem Fenster.
+
+## 2.6.1
+
+### Behoben
+- Der Submod-Ordner lässt sich auch umbenennen, wenn der Hub selbst darin liegt.
+
+## 2.6.0
+
+### Neu
+- Der Submod heißt jetzt Auenburg+ und liegt in `Mods\AUBPlus`. Der alte Ordner zieht beim Update um, geladen wird nur, was sich geändert hat.
+
+## 2.5.0
+
+### Neu
+- Startet eine Runde in einer anderen Mod als der gewählten, wechselt der Hub zu deren Config und holt einen neuen Code.
+
+### Behoben
+- Ein Update erneuert auch die Config der Leitstelle. Deine Serveradresse bleibt dabei stehen.
+
+## 2.4.2
+
+### Verbessert
+- Der Ordner, aus dem veröffentlicht wird, und der Ordner beim Spieler sind getrennt einstellbar.
+
+## 2.4.1
+
+### Verbessert
+- Unter Verbindung steht, zu welcher Mod die gewählte Config gehört.
+
+### Behoben
+- Der automatische Wechsel der Config aus 2.4.0 ist wieder raus, er erkannte die laufende Mod nicht sicher.
+
+## 2.4.0
+
+### Neu
+- Startet eine Runde in einer anderen Mod, wechselt der Hub zu deren Config.
+
+### Behoben
+- Log-Dateien von Programmen aus AUBMP blockieren die Installation nicht mehr mit "AUBMP passt nicht".
+
+## 2.3.0
+
+### Neu
+- Die Submod-Seite zeigt die Änderungen der letzten fünf Versionen und markiert, welche dir noch fehlen.
+
+## 2.2.2
+
+### Behoben
+- Der Text in Fortschrittsbalken ist lesbar.
+- Der Hinweis zum Speicher-Patch läuft nicht mehr unter den Knopf.
+
+## 2.2.1
+
+### Behoben
+- Der Zeitpunkt der letzten Update-Suche steht im Tooltip und ragt nicht mehr über den Rand.
+
+## 2.2.0
+
+### Neu
+- Der Hub sucht alle 15 Minuten nach Updates für sich und den Submod.
+- Die Submod-Seite zeigt, wie viele Versionen du zurückliegst.
+
+## 2.1.2
+
+### Behoben
+- Die Installation klappt auch, wenn in AUBMP die Datei `e4mod.key` fehlt.
+
+## 2.1.1
+
+### Verbessert
+- Passt AUBMP nicht zum Submod, nennt der Hub bis zu fünf der betroffenen Dateien.
+
+## 2.1.0
+
+### Neu
+- Menü neben "Spiel starten": Submod starten, reparieren oder das Spiel von Steam prüfen lassen.
+- Detailstufen für Grafik, Texturen und Objekte sind im Hub einstellbar.
+- Nach einem Absturz hebt der Hub das Log des Spiels auf.
+
+## 2.0.0
+
+### Neu
+- Aus dem Adapter wird der Hub, mit eigenen Seiten für Leitstelle, Submod und Spiel.
+- Der Hub installiert, aktualisiert und repariert den Submod.
+- Auflösung, Schatten und Lautstärken von EM4 lassen sich im Hub ändern.

@@ -12,7 +12,8 @@ use crate::adapter::{Level, Shared, log_error};
 use crate::mods::Release;
 
 const LATEST: &str = "https://api.github.com/repos/itshypax/EM4DispatchHub/releases/latest";
-const RELEASES: &str = "https://api.github.com/repos/itshypax/EM4DispatchHub/releases?per_page=10";
+const RELEASES: &str = "https://api.github.com/repos/itshypax/EM4DispatchHub/releases?per_page=50";
+const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 pub const EXE_NAME: &str = "EM4DispatchHub.exe";
 /// Names the hub had before; a self-update keeps the file name, so the new version renames itself.
 const OLD_NAMES: [&str; 5] = ["EMLstHub.exe", "AUBPlusHub.exe", "AUBLstHub.exe", "AUBLstAdapter.exe", "emlst-adapter.exe"];
@@ -96,7 +97,7 @@ fn remove_old(exe: &Path) -> bool {
     false
 }
 
-/// The hub's last releases for the news page, newest first.
+/// The hub's last releases for the news page, newest first. The first ones have no notes.
 pub fn history() -> Result<Vec<Release>, String> {
     let http: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build().into();
     let list: Value = http
@@ -112,13 +113,22 @@ pub fn history() -> Result<Vec<Release>, String> {
         .into_iter()
         .flatten()
         .filter(|r| r["draft"] != true && r["prerelease"] != true)
-        .map(|r| Release {
-            version: text(&r["tag_name"]).trim_start_matches('v').to_string(),
-            notes: changelog(r["body"].as_str().unwrap_or_default()),
-            published_at: text(&r["published_at"]),
-            from: String::new(),
+        .map(|r| {
+            let version = text(&r["tag_name"]).trim_start_matches('v').to_string();
+            let notes = section(CHANGELOG, &version).unwrap_or_else(|| changelog(r["body"].as_str().unwrap_or_default()));
+            Release { version, notes, published_at: text(&r["published_at"]), from: String::new() }
         })
+        .filter(|r| !r.notes.is_empty())
         .collect())
+}
+
+/// What CHANGELOG.md says about a version. Releases up to 2.12.0 list their commits on
+/// GitHub, so the file goes before the release's own text.
+fn section(changelog: &str, version: &str) -> Option<String> {
+    let mut lines = changelog.lines().skip_while(|l| l.strip_prefix("## ") != Some(version));
+    lines.next()?;
+    let text: Vec<&str> = lines.take_while(|l| !l.starts_with("## ")).collect();
+    Some(text.join("\n").trim().to_string())
 }
 
 /// release.yml puts the changelog above the download check, which is no news.
@@ -191,6 +201,16 @@ mod tests {
         assert_eq!(changelog(body), "- Show the news\r\n- Fix the rail");
         assert_eq!(changelog("## Download prüfen\n\nSHA-256: `abc`"), "");
         assert_eq!(changelog(""), "");
+    }
+
+    /// The release workflow runs the tests first, so a version without an entry never goes out.
+    #[test]
+    fn the_changelog_covers_this_version() {
+        assert!(section(CHANGELOG, env!("CARGO_PKG_VERSION")).is_some_and(|s| s.contains("- ")));
+        let text = "# Titel\r\n\r\n## 2.1.0\r\n\r\n### Neu\r\n- A\r\n\r\n## 2.0.0\r\n- B";
+        assert_eq!(section(text, "2.1.0").unwrap(), "### Neu\n- A");
+        assert_eq!(section(text, "2.0.0").unwrap(), "- B");
+        assert_eq!(section(text, "2.1"), None);
     }
 
     #[test]

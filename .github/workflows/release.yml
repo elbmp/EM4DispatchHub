@@ -15,9 +15,6 @@ jobs:
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          # The changelog needs the previous tag.
-          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --release
       - run: cargo build --release
@@ -28,17 +25,18 @@ jobs:
           vt_api_key: ${{ env.VT_API_KEY }}
           files: target/release/EM4DispatchHub.exe
           request_rate: 4
-      # The hub's news page shows everything above "## Download prüfen" (update.rs).
+      # The tagged version's section of CHANGELOG.md. Hubs that don't know the version yet show
+      # everything above "## Download prüfen" on their news page (update.rs).
       - name: Release notes
         shell: pwsh
         run: |
           $tag = '${{ github.ref_name }}'
-          $prev = git describe --tags --abbrev=0 "$tag^" 2>$null
-          $range = if ($prev) { "$prev..$tag" } else { $tag }
-          $log = @(git log $range --no-merges --format='- %s' | Where-Object { $_ -notmatch '^- Release ' })
-          $log -join "`n" | Set-Content changelog.md -Encoding utf8 -NoNewline
+          $version = [regex]::Escape($tag.TrimStart('v'))
+          $log = [regex]::Match((Get-Content CHANGELOG.md -Raw -Encoding utf8), "(?ms)^## $version\r?\n(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+          if (-not $log) { throw "CHANGELOG.md has no section for $tag" }
+          $log | Set-Content changelog.md -Encoding utf8 -NoNewline
           $hash = (Get-FileHash target/release/EM4DispatchHub.exe -Algorithm SHA256).Hash.ToLower()
-          $notes = $log + @('', '## Download prüfen', '', "SHA-256 von ``EM4DispatchHub.exe``: ``$hash``")
+          $notes = @($log, '', '## Download prüfen', '', "SHA-256 von ``EM4DispatchHub.exe``: ``$hash``")
           if ($env:VT_API_KEY) {
             $notes += '', "Virenscan: [Ergebnis auf VirusTotal](https://www.virustotal.com/gui/file/$hash)"
           }
@@ -56,7 +54,6 @@ jobs:
           $tag = '${{ github.ref_name }}'
           if ((git log -1 --format=%B $tag | Out-String).Contains('[no discord]')) { 'Post skipped'; exit 0 }
           $log = Get-Content changelog.md -Raw -Encoding utf8
-          if (-not $log) { $log = '' }
           if ($log.Length -gt 3900) { $log = $log.Substring(0, 3900) }
           $embed = @{
             title = "EM4 Dispatch Hub $($tag.TrimStart('v'))"
