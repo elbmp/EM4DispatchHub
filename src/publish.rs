@@ -433,6 +433,7 @@ struct PublishApp {
     channel: String,
     version: String,
     notes: String,
+    images: crate::Images,
     preview: bool,
     draft: bool,
     step: Step,
@@ -457,7 +458,7 @@ struct PublishApp {
 }
 
 impl PublishApp {
-    fn new() -> Self {
+    fn new(ctx: &egui::Context) -> Self {
         let game_dir = read_setting(REG_GAME_DIR, "");
         let folder = read_setting("PublishFolder", "ELBMP WIP");
         let mut app = PublishApp {
@@ -470,6 +471,7 @@ impl PublishApp {
             channel: read_setting("PublishChannel", "Test"),
             version: String::new(),
             notes: String::new(),
+            images: crate::Images::new(ctx),
             preview: false,
             draft: false,
             step: Step::Check,
@@ -635,7 +637,7 @@ impl PublishApp {
             ui.spacing_mut().item_spacing.x = 18.0;
             for (n, (step, name)) in [(Step::Check, "Stand prüfen"), (Step::Version, "Version"), (Step::Upload, "Hochladen")].into_iter().enumerate() {
                 let current = self.step == step || (self.step == Step::Done && step == Step::Upload);
-                let color = if current { theme::STRONG } else { theme::DIM };
+                let color = if current { theme::STRONG } else { theme::dim() };
                 let text = RichText::new(format!("{} {name}", n + 1)).color(color);
                 ui.label(if current { text.family(theme::semibold()) } else { text });
             }
@@ -666,7 +668,7 @@ impl PublishApp {
         let line = |ui: &mut egui::Ui, color, text: String| ui.label(RichText::new(text).color(color));
         match (&self.server_auth, answer) {
             (_, _) if self.login_job.is_some() => {
-                line(ui, theme::DIM, "Warte auf die Anmeldung im Browser".into());
+                line(ui, theme::dim(), "Warte auf die Anmeldung im Browser".into());
                 ui.ctx().request_repaint_after(Duration::from_millis(200));
                 if ui.button("Abbrechen").clicked()
                     && let Some((cancel, _)) = self.login_job.take()
@@ -676,7 +678,7 @@ impl PublishApp {
                 return;
             }
             (Some(_), None) => {
-                line(ui, theme::DIM, "Frage den Server nach deinen Rechten".into());
+                line(ui, theme::dim(), "Frage den Server nach deinen Rechten".into());
                 ui.ctx().request_repaint_after(Duration::from_millis(200));
                 return;
             }
@@ -726,7 +728,7 @@ impl PublishApp {
         });
         if self.key.is_none() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Oder mit Betreiberschlüssel").color(theme::DIM));
+                ui.label(RichText::new("Oder mit Betreiberschlüssel").color(theme::dim()));
                 ui.add(egui::TextEdit::singleline(&mut self.key_input).password(true).hint_text("Betreiberschlüssel").desired_width(200.0));
                 if ui.add_enabled(!self.key_input.trim().is_empty(), egui::Button::new("Speichern")).clicked() {
                     let key = self.key_input.trim().to_string();
@@ -767,7 +769,7 @@ impl PublishApp {
                 });
                 let base = format!("{} {}", self.base_folder, self.base_label.trim());
                 let text = format!("Spieler bekommen ihn als „{}“, gegen {}.", self.target.trim(), base.trim());
-                ui.label(RichText::new(text).size(11.5).color(theme::DIM));
+                ui.label(RichText::new(text).size(11.5).color(theme::dim()));
             });
             ui.end_row();
         });
@@ -806,7 +808,7 @@ impl PublishApp {
                 ui.vertical(|ui| {
                     ui.label(RichText::new(title).color(if ok { theme::TEXT } else { theme::BAD_TEXT }));
                     if let Some(detail) = detail {
-                        ui.label(RichText::new(detail).size(11.5).color(theme::DIM));
+                        ui.label(RichText::new(detail).size(11.5).color(theme::dim()));
                     }
                 });
             });
@@ -905,14 +907,14 @@ impl PublishApp {
         ui.label(RichText::new(format!("{} {}", self.mod_name(), self.version.trim())).size(17.0).color(theme::STRONG));
         if let Some(Ok(d)) = self.delta.lock().unwrap().as_ref() {
             let text = format!("{} Dateien, davon {} neu oder geändert, {:.1} MB zum Hochladen.", d.files.len(), d.upload.len(), d.upload_bytes() as f64 / 1048576.0);
-            ui.label(RichText::new(text).color(theme::DIM));
+            ui.label(RichText::new(text).color(theme::dim()));
         }
         egui::Grid::new("version").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
             ui.label("Kanal");
             ui.vertical(|ui| {
                 if channels.is_empty() {
                     ui.add(egui::TextEdit::singleline(&mut self.channel).hint_text("z. B. Test").desired_width(160.0));
-                    ui.label(RichText::new("Den ersten Kanal legt das Hochladen privat an.").size(11.5).color(theme::DIM));
+                    ui.label(RichText::new("Den ersten Kanal legt das Hochladen privat an.").size(11.5).color(theme::dim()));
                 } else {
                     ui.horizontal(|ui| {
                         for (name, public) in &channels {
@@ -920,7 +922,7 @@ impl PublishApp {
                             ui.selectable_value(&mut self.channel, name.clone(), text);
                         }
                     });
-                    ui.label(RichText::new("Kanäle legst du in der Zentrale an.").size(11.5).color(theme::DIM));
+                    ui.label(RichText::new("Kanäle legst du in der Zentrale an.").size(11.5).color(theme::dim()));
                 }
             });
             ui.end_row();
@@ -933,7 +935,7 @@ impl PublishApp {
                 if let Some(v) = self.checks.name.as_ref().and_then(|(_, release)| name_version(release)) {
                     text += &format!(" In e4mod.info steht V{v}.");
                 }
-                ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::DIM)).wrap());
+                ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::dim())).wrap());
                 if blocked {
                     ui.label(RichText::new(format!("Version {} gibt es schon.", self.version.trim())).color(theme::BAD_TEXT));
                 } else if !taken.is_empty() {
@@ -949,14 +951,14 @@ impl PublishApp {
                     ui.selectable_value(&mut self.preview, true, "Vorschau");
                 });
                 if self.preview {
-                    egui::Frame::new().fill(theme::FIELD).inner_margin(8).corner_radius(4).show(ui, |ui| {
+                    egui::Frame::new().fill(theme::field()).inner_margin(8).corner_radius(4).show(ui, |ui| {
                         ui.set_min_size(vec2(360.0, 150.0));
-                        crate::notes_view(ui, &self.notes);
+                        crate::notes_view(ui, &mut self.images, &self.notes);
                     });
                 } else {
                     ui.add(egui::TextEdit::multiline(&mut self.notes).desired_rows(8).desired_width(360.0));
                 }
-                ui.label(RichText::new("# Abschnitt, - Punkt, **fett**. Später in der Zentrale änderbar.").size(11.0).color(theme::HINT));
+                ui.label(RichText::new("# Abschnitt, - Punkt, **fett**, ![Text](https://Bildadresse). Später in der Zentrale änderbar.").size(11.0).color(theme::hint()));
             });
             ui.end_row();
         });
@@ -986,13 +988,13 @@ impl PublishApp {
         let sections = blocks.iter().filter(|b| matches!(b, notes::Block::Heading(_))).count();
         let points = blocks.iter().filter(|b| matches!(b, notes::Block::Point(_))).count();
         egui::Grid::new("summary").num_columns(2).spacing(vec2(14.0, 6.0)).show(ui, |ui| {
-            ui.label(RichText::new("Hochzuladen").color(theme::DIM));
+            ui.label(RichText::new("Hochzuladen").color(theme::dim()));
             ui.label(format!("{count} Dateien, {mb:.1} MB"));
             ui.end_row();
-            ui.label(RichText::new("Bei Spielern").color(theme::DIM));
+            ui.label(RichText::new("Bei Spielern").color(theme::dim()));
             ui.label(format!("Mods\\{}, braucht {} {}", self.target.trim(), self.base_folder, self.base_label.trim()));
             ui.end_row();
-            ui.label(RichText::new("Hinweise").color(theme::DIM));
+            ui.label(RichText::new("Hinweise").color(theme::dim()));
             ui.label(if blocks.is_empty() { "keine".to_string() } else { format!("{sections} Abschnitte, {points} Punkte") });
             ui.end_row();
         });
@@ -1004,7 +1006,7 @@ impl PublishApp {
                 (true, "Nur als Entwurf hochladen", "Niemand sieht ihn. Freigeben, Hinweise ändern oder löschen geht in der Zentrale."),
             ] {
                 ui.radio_value(&mut self.draft, draft, title);
-                ui.indent(title, |ui| ui.label(RichText::new(detail).size(11.5).color(theme::DIM)));
+                ui.indent(title, |ui| ui.label(RichText::new(detail).size(11.5).color(theme::dim())));
             }
         });
         let s = self.status.lock().unwrap();
@@ -1047,7 +1049,7 @@ impl PublishApp {
         if let Some((file, release)) = &self.checks.name
             && file != release
         {
-            ui.label(RichText::new(format!("Dein Ordner {} ist unverändert, das WIP bleibt drin.", self.folder)).color(theme::DIM));
+            ui.label(RichText::new(format!("Dein Ordner {} ist unverändert, das WIP bleibt drin.", self.folder)).color(theme::dim()));
         }
         ui.horizontal(|ui| {
             if ui.button(with_icon(icon::OPEN, "In der Zentrale öffnen")).clicked() {
@@ -1068,7 +1070,7 @@ impl PublishApp {
 
 impl eframe::App for PublishApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(16)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::bg()).inner_margin(16)).show(ui, |ui| {
             // Long release notes push the buttons below the window edge.
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
@@ -1093,7 +1095,7 @@ pub fn run() -> eframe::Result {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             cc.egui_ctx.set_visuals_of(egui::Theme::Dark, theme::visuals());
             cc.egui_ctx.set_fonts(theme::fonts());
-            Ok(Box::new(PublishApp::new()))
+            Ok(Box::new(PublishApp::new(&cc.egui_ctx)))
         }),
     )
 }

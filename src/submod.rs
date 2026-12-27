@@ -1,0 +1,834 @@
+//! Everything fed by the mod server's catalog: a page per submod, access codes, news.
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use super::*;
+use mods::{About, Channel, Release};
+
+/// One mod of the catalog. A new one on the server gets its page without a new hub.
+pub struct Submod {
+    pub id: String,
+    pub name: String,
+    pub about: About,
+    pub channels: Vec<Channel>,
+}
+
+/// One entry of the news page: where it comes from, the release, and whether it's newer
+/// than what runs here.
+type News = (String, Release, bool);
+
+fn submods(catalog: &mods::Catalog) -> Vec<Rc<Submod>> {
+    let mut list: Vec<Submod> = Vec::new();
+    for channel in &catalog.channels {
+        // A mod's old ids may keep channels, the new one replaces them.
+        if mods::renamed_away(&channel.folder, &catalog.channels) {
+            continue;
+        }
+        if let Some(known) = list.iter_mut().find(|s| s.id == channel.mod_id) {
+            known.channels.push(channel.clone());
+            continue;
+        }
+        let told = catalog.about.get(&channel.mod_id).cloned().unwrap_or_default();
+        // A server without a name for the mod repeats its id.
+        let own_name = Some(channel.mod_name.clone()).filter(|n| !n.is_empty() && *n != channel.mod_id);
+        let name = Some(told.title.clone()).filter(|t| !t.is_empty()).or(own_name);
+        let about = told.or(about::built_in(&channel.mod_id));
+        let name = name.or_else(|| Some(about.title.clone()).filter(|t| !t.is_empty())).unwrap_or_else(|| channel.folder.clone());
+        list.push(Submod { id: channel.mod_id.clone(), name, about, channels: vec![channel.clone()] });
+    }
+    list.into_iter().map(Rc::new).collect()
+}
+
+/// The picked channels as stored, "<mod id>\t<channel>" per line. A line without an id is
+/// from a hub that knew one mod only and counts for any mod without a line of its own.
+fn parse_picks(text: &str) -> Vec<(String, String)> {
+    let line = |l: &str| l.split_once('\t').map_or((String::new(), l.to_string()), |(id, name)| (id.into(), name.into()));
+    text.lines().filter(|l| !l.is_empty()).map(line).collect()
+}
+
+impl Submod {
+    /// The chosen channel, else the one with the newest version.
+    fn channel(&self, picks: &[(String, String)]) -> Option<&Channel> {
+        let own = picks.iter().find(|(id, _)| *id == self.id).or_else(|| picks.iter().find(|(id, _)| id.is_empty()));
+        let picked = own.and_then(|(_, name)| self.channels.iter().find(|c| c.name == *name));
+        picked.or_else(|| self.channels.iter().max_by(|a, b| a.published_at.cmp(&b.published_at)))
+    }
+}
+
+impl AdapterApp {
+    pub fn read_picks() -> Vec<(String, String)> {
+        parse_picks(&read_setting(REG_MOD_CHANNEL, ""))
+    }
+
+    fn pick_channel(&mut self, mod_id: &str, name: &str) {
+        self.picks.retain(|(id, _)| id != mod_id);
+        self.picks.push((mod_id.into(), name.into()));
+        let lines: Vec<String> = self.picks.iter().map(|(id, name)| if id.is_empty() { name.clone() } else { format!("{id}\t{name}") }).collect();
+        write_setting(REG_MOD_CHANNEL, &lines.join("\n"));
+    }
+
+    pub fn load_catalog(&self) {
+        let (slot, codes, busy, login) = (self.catalog.clone(), self.codes.clone(), self.catalog_busy.clone(), self.login.clone());
+        busy.store(true, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            *slot.lock().unwrap() = Some(mods::fetch_catalog(&mods::server(), &codes, login.as_deref()));
+            busy.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// The last list stays on screen when the server doesn't answer.
+    fn take_catalog(&mut self) {
+        let Some(answer) = self.catalog.lock().unwrap().take() else { return };
+        let catalog = match answer {
+            Ok(catalog) => catalog,
+            Err(e) => {
+                self.catalog_state = Some(Err(e));
+                return;
+            }
+        };
+        self.catalog_state = Some(Ok(()));
+        self.submods = submods(&catalog);
+        self.installed_checked = None;
+        if !catalog.unknown_codes.is_empty() {
+            self.codes.retain(|c| !catalog.unknown_codes.contains(c));
+            write_setting(REG_MOD_CODES, &self.codes.join("\n"));
+            self.code_note = Some((false, format!("Der Code {} gehört zu keinem Kanal.", catalog.unknown_codes.join(", "))));
+        }
+        if let Some(before) = self.before_code.take() {
+            let opened: Vec<(String, String, String)> = self
+                .submods
+                .iter()
+                .flat_map(|s| s.channels.iter().map(|c| (s.id.clone(), c.name.clone(), s.name.clone())))
+                .filter(|(id, channel, _)| !before.contains(&(id.clone(), channel.clone())))
+                .collect();
+            // Whoever enters a code wants the channel it opens.
+            for (id, channel, _) in &opened {
+                self.pick_channel(id, channel);
+            }
+            if !opened.is_empty() {
+                let names: Vec<String> = opened.iter().map(|(_, channel, name)| format!("{name}, {channel}")).collect();
+                self.code_note = Some((true, format!("Freigeschaltet: {}", names.join("; "))));
+            } else if self.code_note.is_none() {
+                self.code_note = Some((true, "Der Code gilt, du hattest den Kanal schon.".into()));
+            }
+        }
+        match mods::current_verdict(catalog.login, catalog.sent_with.as_deref(), self.login.as_deref()) {
+            mods::LoginCheck::Valid(name) => self.login_name = Some(name),
+            mods::LoginCheck::Rejected => {
+                cred::forget(discord::CRED_TARGET);
+                self.login = None;
+                self.login_name = None;
+                self.login_note = Some("Die Discord-Anmeldung ist abgelaufen. Bitte neu anmelden.".into());
+            }
+            mods::LoginCheck::NotSent => {}
+        }
+    }
+
+    /// Picks up what worker threads finished: the catalog, a login, the end of an install.
+    pub fn poll_submods(&mut self) {
+        self.take_catalog();
+        let done = self.login_job.as_ref().and_then(|(_, slot)| slot.lock().unwrap().take());
+        if let Some(result) = done {
+            self.login_job = None;
+            match result {
+                Ok(l) => match cred::store(discord::CRED_TARGET, &l.token) {
+                    Ok(()) => {
+                        self.login = Some(l.token);
+                        self.login_name = Some(l.name);
+                        self.login_note = None;
+                        self.load_catalog();
+                    }
+                    Err(e) => self.login_note = Some(e),
+                },
+                Err(e) => self.login_note = Some(e),
+            }
+        }
+        let finished = self.job.as_ref().and_then(|(id, j)| Some((id.clone(), j.lock().unwrap().result.clone()?)));
+        if let Some((id, result)) = finished {
+            self.job = None;
+            match &result {
+                Ok(text) => self.note(Level::Good, text),
+                Err(e) => self.note(Level::Bad, &format!("Submod: {e}")),
+            }
+            self.job_result = Some((id, result));
+            self.installed_checked = None;
+            if let Some(moved) = mods::moved_path(&self.last_config) {
+                self.last_config = moved;
+                write_setting(REG_LAST_CONFIG, &self.last_config.display().to_string());
+            }
+            if let Some(moved) = mods::moved_path(Path::new(&self.config_path)) {
+                self.config_path = moved.display().to_string();
+                write_setting(REG_CONFIG, &self.config_path);
+                self.reload_config();
+            }
+            // A hub kept in the moved folder still points at the old one for updates and
+            // its files beside the exe, so it starts again from where it now lies.
+            if let Some(exe) = std::env::current_exe().ok().and_then(|e| mods::moved_path(&e))
+                && std::process::Command::new(&exe).spawn().is_ok()
+            {
+                std::process::exit(0);
+            }
+            // A fresh install brings its dispatch config; take it if none is chosen yet.
+            self.auto_setup();
+            self.load_configs();
+            self.images.retry_missing();
+        }
+        if self.installed_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            let mods_dir = self.mods_dir();
+            let found = self.submods.iter().filter_map(|s| s.channel(&self.picks));
+            self.installed = found.filter_map(|c| Some((c.folder.clone(), mods::installed_in(&mods_dir, &c.folder)?))).collect();
+            self.installed_checked = Some(Instant::now());
+        }
+    }
+
+    fn installed(&self, submod: &Submod) -> Option<&mods::Installed> {
+        self.installed.get(&submod.channel(&self.picks)?.folder)
+    }
+
+    /// The line under a submod's name in the side bar, and whether it asks for attention.
+    pub fn submod_state(&self, submod: &Submod) -> (String, bool) {
+        let Some(channel) = submod.channel(&self.picks) else { return (String::new(), false) };
+        match self.installed(submod) {
+            _ if self.job.as_ref().is_some_and(|(id, _)| *id == submod.id) => ("Wird installiert".into(), true),
+            None => ("Nicht installiert".into(), false),
+            Some(i) if i.version != channel.version => (format!("Update auf {}", channel.version), true),
+            Some(i) => (format!("{}, aktuell", i.version), false),
+        }
+    }
+
+    /// By number, not by place in the history: builds from other channels sit in between.
+    fn release_is_new(&self, submod: &Submod, release: &Release) -> bool {
+        self.installed(submod).is_some_and(|i| update::newer(&release.version, &i.version))
+    }
+
+    fn start_job(&mut self, submod: &Submod, channel: &Channel, trust: bool) {
+        // The name the player knows, for the result.
+        let channel = Channel { mod_name: submod.name.clone(), ..channel.clone() };
+        let job = Arc::new(Mutex::new(mods::Job::default()));
+        let (codes, game_dir, slot, login) = (self.codes.clone(), PathBuf::from(&self.game_dir), job.clone(), self.login.clone());
+        let cache = adapter::beside_exe("hashcache.json");
+        self.job = Some((channel.mod_id.clone(), job));
+        self.job_result = None;
+        std::thread::spawn(move || mods::run(mods::server(), codes, channel, game_dir, cache, trust, login, slot));
+    }
+
+    /// Why installing is not possible right now, if it isn't.
+    fn submod_lock(&self, channel: &Channel) -> Option<String> {
+        if self.session.is_some() {
+            Some("Während einer Leitstellen-Sitzung gesperrt. Erst trennen.".into())
+        } else if self.game_running {
+            Some("Erst das Spiel beenden.".into())
+        } else if !matches!(self.game_dir_state, Pick::Ok) {
+            Some("Erst den Spielordner auf der Seite Spiel wählen.".into())
+        } else if !self.mods_dir().join(&channel.base_folder).is_dir() {
+            Some(format!("{} fehlt. Nötig ist {} {}.", channel.base_folder, channel.base_folder, channel.base_label))
+        } else {
+            None
+        }
+    }
+
+    /// While the list is empty: what the server said, instead of a page.
+    pub fn no_submods(&mut self, ui: &mut Ui) {
+        card(ui, "Liste vom Server", |ui| {
+            let text = match &self.catalog_state {
+                None => "Frage den Server nach Versionen.".to_string(),
+                Some(Err(e)) => format!("Server nicht erreichbar: {e}"),
+                Some(Ok(())) => "Auf dem Server liegt noch keine Version.".into(),
+            };
+            ui.add(egui::Label::new(RichText::new(text).color(theme::dim())).wrap());
+            let busy = self.catalog_busy.load(Ordering::SeqCst);
+            if ui.add_enabled(!busy, egui::Button::new(with_icon(icon::REFRESH, "Erneut versuchen"))).clicked() {
+                self.load_catalog();
+            }
+        });
+    }
+
+    pub fn submod_page(&mut self, ui: &mut Ui, submod: &Rc<Submod>) {
+        let Some(channel) = submod.channel(&self.picks).cloned() else { return };
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        egui::ScrollArea::vertical().id_salt(("submod", &submod.id)).auto_shrink(false).show(ui, |ui| {
+            self.banner(ui, submod, &channel);
+            ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
+            egui::Frame::new().inner_margin(Margin { left: 28, right: 22, top: 20, bottom: 26 }).show(ui, |ui| {
+                let width = ui.available_width();
+                if width < 700.0 {
+                    self.pitch(ui, &submod.about);
+                    ui.add_space(16.0);
+                    self.releases(ui, submod, &channel);
+                    return;
+                }
+                let left = (width - 30.0) * 0.55;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 30.0;
+                    let column = |ui: &mut Ui, width: f32, add: &mut dyn FnMut(&mut Ui)| {
+                        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+                            ui.set_width(width);
+                            ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
+                            add(ui);
+                        });
+                    };
+                    column(ui, left, &mut |ui| self.pitch(ui, &submod.about));
+                    column(ui, width - 30.0 - left, &mut |ui| self.releases(ui, submod, &channel));
+                });
+            });
+        });
+    }
+
+    /// Picture, logo and version with everything the player can do about it.
+    fn banner(&mut self, ui: &mut Ui, submod: &Submod, channel: &Channel) {
+        let running = self.job.as_ref().filter(|(id, _)| *id == submod.id).map(|(_, j)| j.lock().unwrap().clone());
+        let lock = self.submod_lock(channel);
+        let installed = self.installed(submod).cloned();
+        let update = installed.as_ref().is_none_or(|i| i.version != channel.version);
+        let result = self.job_result.clone().filter(|(id, _)| *id == submod.id).map(|(_, r)| r);
+        // The lock only matters while there is something to install.
+        let note = match (&running, &result, &lock) {
+            (Some(_), ..) => None,
+            (_, Some(Ok(text)), _) => Some((icon::GOOD, theme::GOOD_TEXT, text.clone())),
+            (_, Some(Err(text)), _) => Some((icon::BAD, theme::BAD_TEXT, text.clone())),
+            (.., Some(text)) if update => Some((icon::WARN, theme::WARN_TEXT, text.clone())),
+            _ => None,
+        };
+        let extra = if note.is_some() || running.is_some() { 40.0 } else { 0.0 };
+        let picture = Some(&submod.about.banner).filter(|b| !b.is_empty()).and_then(|b| self.images.get(b).ready());
+        let height = if picture.is_some() { 296.0 } else { 236.0 } + extra;
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+        let clear = theme::chrome().gamma_multiply(0.0);
+        if let Some(picture) = &picture {
+            cover(ui, rect, picture, (1.0, 0.3));
+            shade(ui, rect, true, &[(0.0, theme::chrome()), (0.34, theme::chrome().gamma_multiply(0.76)), (0.68, clear)]);
+            shade(ui, rect, false, &[(0.0, theme::chrome().gamma_multiply(0.45)), (0.2, clear), (0.55, clear), (1.0, theme::bg())]);
+        } else {
+            shade(ui, rect, false, &[(0.0, theme::button()), (1.0, theme::bg())]);
+        }
+
+        let inner = egui::Rect::from_min_max(rect.min + vec2(28.0, 56.0), rect.max - vec2(22.0, 14.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(Layout::bottom_up(Align::Min)), |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
+            if let Some(j) = &running {
+                let share = if j.total > 0 { j.done as f32 / j.total as f32 } else { 0.0 };
+                let detail = match j.phase.as_str() {
+                    _ if j.total == 0 => j.phase.clone(),
+                    "Prüfe Dateien" => format!("{}: {} von {}", j.phase, j.done, j.total),
+                    _ => format!("{}: {:.0} von {:.0} MB", j.phase, j.done as f64 / 1048576.0, j.total as f64 / 1048576.0),
+                };
+                ui.add(theme::progress(share, detail).desired_height(22.0).desired_width(inner.width().min(560.0)));
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
+            } else if let Some((glyph, color, text)) = &note {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(*glyph).size(15.0).color(*color));
+                    ui.add(egui::Label::new(RichText::new(text).color(*color)).truncate()).on_hover_text(text);
+                });
+            }
+            // From the bottom up a row's height has to be known, a taller button would hang over the row below.
+            let row = |height: f32| vec2(inner.width(), height);
+            let line = Layout::left_to_right(Align::Center);
+            ui.allocate_ui_with_layout(row(42.0), line, |ui| self.actions(ui, submod, channel, installed.is_some(), update, lock.clone()));
+            ui.allocate_ui_with_layout(row(36.0), line, |ui| {
+                self.version_line(ui, channel, installed.as_ref());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.channel_switch(ui, submod, channel));
+            });
+            let room = ui.available_rect_before_wrap();
+            let logo = Some(&submod.about.logo).filter(|l| !l.is_empty()).and_then(|l| self.images.get(l).ready());
+            if let Some(logo) = logo {
+                let size = logo.size_vec2();
+                let scale = (100.0 / size.y).min(room.width() * 0.6 / size.x);
+                ui.add(egui::Image::from_texture((logo.id(), size * scale)).alt_text(&submod.name));
+            } else {
+                ui.allocate_ui_with_layout(row(64.0), line, |ui| {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(64.0), egui::Sense::hover());
+                    let icon = self.submod_icon(submod);
+                    tile(ui, rect, icon.as_ref(), &submod.name);
+                    ui.label(RichText::new(&submod.name).size(34.0).family(theme::bold()).color(theme::STRONG));
+                });
+            }
+        });
+    }
+
+    pub fn submod_icon(&mut self, submod: &Submod) -> Option<egui::TextureHandle> {
+        if let Some(picture) = Some(&submod.about.icon).filter(|i| !i.is_empty()).and_then(|i| self.images.get(i).ready()) {
+            return Some(picture);
+        }
+        let dir = mods::current_folder(&self.mods_dir(), &submod.channel(&self.picks)?.folder);
+        ["e4mod.dds", "e4mod.jpg"].iter().find_map(|f| self.images.get(&dir.join(f).display().to_string()).ready())
+    }
+
+    fn version_line(&self, ui: &mut Ui, channel: &Channel, installed: Option<&mods::Installed>) {
+        let size = format!("{:.0} MB", channel.download_bytes as f64 / 1048576.0);
+        let parts: Vec<(String, bool)> = match installed {
+            None => vec![("Nicht installiert. Neueste Version ist ".into(), false), (channel.version.clone(), true), (format!(", {size}."), false)],
+            Some(i) if i.version != channel.version => {
+                let behind = match channel.behind(&i.version) {
+                    Some(1) => ", eine Version weiter".to_string(),
+                    Some(n) => format!(", {n} Versionen weiter"),
+                    None => String::new(),
+                };
+                vec![
+                    ("Installiert ist ".into(), false),
+                    (i.version.clone(), true),
+                    (", neu ist ".into(), false),
+                    (channel.version.clone(), true),
+                    (format!("{behind}. Höchstens {size}."), false),
+                ]
+            }
+            Some(i) => vec![("Installiert ist ".into(), false), (i.version.clone(), true), (", das ist aktuell.".into(), false)],
+        };
+        let mut job = egui::text::LayoutJob::default();
+        for (text, strong) in parts {
+            let (family, color) = if strong { (theme::bold(), theme::STRONG) } else { (egui::FontFamily::Proportional, theme::TEXT) };
+            job.append(&text, 0.0, egui::TextFormat { font_id: egui::FontId::new(14.0, family), color, ..Default::default() });
+        }
+        ui.label(job);
+    }
+
+    fn channel_switch(&mut self, ui: &mut Ui, submod: &Submod, channel: &Channel) {
+        if submod.channels.len() < 2 {
+            return;
+        }
+        egui::Frame::new().fill(theme::chrome().gamma_multiply(0.85)).corner_radius(6).inner_margin(3).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for c in submod.channels.iter().rev() {
+                let on = c.name == channel.name;
+                let color = if on { theme::ON_PRIMARY } else { theme::TEXT };
+                let button = egui::Button::new(RichText::new(&c.name).size(12.5).color(color))
+                    .fill(if on { theme::PRIMARY } else { Color32::TRANSPARENT })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(4);
+                let hover = if c.public { "Für alle" } else { "Privater Kanal, für dich freigeschaltet" };
+                if ui.add_enabled(self.job.is_none(), button).on_hover_text(hover).clicked() && !on {
+                    self.pick_channel(&submod.id, &c.name);
+                    self.installed_checked = None;
+                    self.job_result = None;
+                }
+            }
+        });
+    }
+
+    fn actions(&mut self, ui: &mut Ui, submod: &Submod, channel: &Channel, installed: bool, update: bool, lock: Option<String>) {
+        let idle = self.job.is_none();
+        let big = |label: String, color: Color32, fill: Color32| {
+            egui::Button::new(RichText::new(label).size(15.0).family(theme::semibold()).color(color)).fill(fill).stroke(Stroke::NONE).corner_radius(6).min_size(vec2(150.0, 42.0))
+        };
+        let quiet = |label: String| {
+            egui::Button::new(label).fill(theme::chrome().gamma_multiply(0.85)).stroke(Stroke::new(1.0, theme::border())).corner_radius(6).min_size(vec2(0.0, 34.0))
+        };
+        if update {
+            let label = with_icon(icon::DOWNLOAD, if installed { "Aktualisieren" } else { "Installieren" });
+            let hover = lock.clone().unwrap_or_else(|| "Es läuft schon eine Installation.".into());
+            let button = big(label, theme::ON_PRIMARY, Color32::WHITE);
+            if ui.add_enabled(lock.is_none() && idle, button).on_disabled_hover_text(hover).clicked() {
+                self.start_job(submod, channel, true);
+            }
+        }
+        let dir = mods::current_folder(&self.mods_dir(), &channel.folder);
+        if installed {
+            let button = if update { quiet(with_icon(icon::PLAY, "Spielen")) } else { big(with_icon(icon::PLAY, "Spielen"), theme::on_accent(), theme::accent()) };
+            let lock = self.start_lock();
+            let hover = format!("Startet das Spiel mit {} und stellt die Leitstelle darauf um.", submod.name);
+            if ui.add_enabled(lock.is_none(), button).on_hover_text(hover).on_disabled_hover_text(lock.unwrap_or_default()).clicked() {
+                let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                match self.configs.iter().find(|c| c.folder.eq_ignore_ascii_case(&folder)).map(|c| c.path.clone()) {
+                    Some(config) => self.switch_to(config, true),
+                    None => self.run_game(Some(&folder)),
+                }
+            }
+        }
+        for (label, url) in &submod.about.links {
+            let glyph = match label.as_str() {
+                "Discord" => icon::DISCORD,
+                "Handbuch" => icon::BOOK,
+                _ => icon::OPEN,
+            };
+            if ui.add(quiet(with_icon(glyph, label))).on_hover_text(url).clicked() && !shell_open(url) {
+                self.fail("Browser öffnen fehlgeschlagen".into());
+            }
+        }
+        if installed {
+            let hover = lock.clone().unwrap_or_else(|| "Es läuft schon eine Installation.".into());
+            let repair = ui.add_enabled(lock.is_none() && idle, quiet(with_icon(icon::WRENCH, "Reparieren")));
+            if repair.on_hover_text(REPAIR_HINT).on_disabled_hover_text(hover).clicked() {
+                self.start_job(submod, channel, false);
+            }
+            if ui.add_enabled(dir.is_dir(), quiet(icon::FOLDER.into())).on_hover_text("Mod-Ordner öffnen").clicked() {
+                shell_open(&dir.display().to_string());
+            }
+        }
+        let busy = self.catalog_busy.load(Ordering::SeqCst) || self.update_busy.load(Ordering::SeqCst);
+        let hover = format!("Nach Updates suchen, für alle Submods und den Hub. Zuletzt geprüft {}.", self.checked.1);
+        if ui.add_enabled(!busy, quiet(icon::REFRESH.into())).on_hover_text(&hover).on_disabled_hover_text("Suche läuft").clicked() {
+            self.check_updates();
+        }
+    }
+
+    /// What the submod is and what waits in the game.
+    fn pitch(&mut self, ui: &mut Ui, about: &About) {
+        if !about.tagline.is_empty() {
+            ui.label(RichText::new(&about.tagline).size(19.0).family(theme::semibold()).color(theme::STRONG));
+        }
+        if about.text.is_empty() {
+            ui.label(RichText::new("Zu diesem Submod gibt es noch keine Beschreibung.").color(theme::dim()));
+        } else {
+            ui.add(egui::Label::new(RichText::new(&about.text).size(14.0).line_height(Some(21.0))).wrap());
+        }
+        let pictures: Vec<_> = about.images.iter().take(3).filter_map(|i| self.images.get(i).ready()).collect();
+        if !pictures.is_empty() {
+            ui.add_space(4.0);
+            let gap = 10.0;
+            let each = (ui.available_width() - gap * (pictures.len() as f32 - 1.0)) / pictures.len() as f32;
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (each * 0.66).min(170.0)), egui::Sense::hover());
+            for (i, picture) in pictures.iter().enumerate() {
+                let left = rect.left() + i as f32 * (each + gap);
+                let slot = egui::Rect::from_min_size(egui::pos2(left, rect.top()), vec2(each, rect.height()));
+                ui.painter().rect_filled(slot, 7, theme::card());
+                let inside = slot.shrink(8.0);
+                let size = picture.size_vec2();
+                let scale = (inside.width() / size.x).min(inside.height() / size.y);
+                egui::Image::from_texture((picture.id(), size)).paint_at(ui, egui::Rect::from_center_size(slot.center(), size * scale));
+            }
+        }
+        if about.features.is_empty() {
+            return;
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new("Das erwartet dich im Spiel").size(16.0).family(theme::semibold()).color(theme::STRONG));
+        for pair in about.features.chunks(2) {
+            ui.columns(2, |cols| {
+                for (ui, feature) in cols.iter_mut().zip(pair) {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 11.0;
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 7, theme::button());
+                        let glyph = if feature.icon.is_empty() { icon::CHECK } else { feature.icon };
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(18.0), theme::bright());
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(RichText::new(&feature.title).family(theme::semibold()).color(theme::STRONG));
+                            ui.add(egui::Label::new(RichText::new(&feature.text).size(12.5).color(theme::dim())).wrap());
+                        });
+                    });
+                }
+            });
+        }
+    }
+
+    /// The changelog: one version open, the older ones a click away.
+    fn releases(&mut self, ui: &mut Ui, submod: &Submod, channel: &Channel) {
+        ui.label(RichText::new("Was ist neu").size(19.0).family(theme::semibold()).color(theme::STRONG));
+        let key = |r: &Release| format!("{} {}", submod.id, r.version);
+        let open = self.open_release.clone().filter(|o| o.is_empty() || channel.history.iter().any(|r| key(r) == *o));
+        let open = open.or_else(|| channel.history.first().map(key)).unwrap_or_default();
+        for release in &channel.history {
+            let shown = key(release) == open;
+            egui::Frame::new().fill(theme::card()).corner_radius(7).inner_margin(Margin::symmetric(13, 0)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let (rect, head) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), egui::Sense::click());
+                head.widget_info(|| egui::WidgetInfo::selected(egui::Role::DisclosureTriangle, true, shown, format!("Version {}", release.version)));
+                let painter = ui.painter();
+                let caret = if shown { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+                let caret_color = if head.hovered() || head.has_focus() { theme::STRONG } else { theme::dim() };
+                painter.text(rect.left_center() + vec2(6.0, 0.0), egui::Align2::CENTER_CENTER, caret, egui::FontId::proportional(13.0), caret_color);
+                let mut end = painter.text(rect.left_center() + vec2(20.0, 0.0), egui::Align2::LEFT_CENTER, &release.version, egui::FontId::new(14.0, theme::bold()), theme::STRONG);
+                let mut add = |text: &str, color: Color32| {
+                    end = painter.text(end.right_center() + vec2(9.0, 0.0), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.0), color);
+                };
+                add(&german_date(&release.published_at).unwrap_or_default(), theme::dim());
+                if !release.from.is_empty() {
+                    add(&release.from, theme::dim());
+                }
+                if self.release_is_new(submod, release) {
+                    add("Neu", theme::bright());
+                }
+                if head.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.open_release = Some(if shown { String::new() } else { key(release) });
+                }
+                if shown {
+                    notes_view(ui, &mut self.images, &release.notes);
+                    ui.add_space(12.0);
+                }
+            });
+        }
+    }
+
+    /// Testers get a code for a private channel; it stays in the registry.
+    pub fn access(&mut self, ui: &mut Ui) {
+        ui.add(egui::Label::new("Ein Code schaltet einen privaten Kanal frei. Der Submod steht danach links in der Liste.").wrap());
+        let mut submit = false;
+        ui.horizontal(|ui| {
+            let field = egui::TextEdit::singleline(&mut self.code_input)
+                .hint_text(RichText::new("Zugangscode").color(theme::hint()))
+                .char_limit(40)
+                .margin(Margin::symmetric(10, 8))
+                .desired_width((ui.available_width() - 130.0).max(100.0));
+            let field = ui.add(field);
+            submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let button = egui::Button::new("Hinzufügen").min_size(vec2(ui.available_width(), 34.0));
+            submit |= ui.add_enabled(!self.code_input.trim().is_empty(), button).clicked();
+        });
+        if let Some((good, note)) = &self.code_note {
+            let color = if *good { theme::GOOD_TEXT } else { theme::WARN_TEXT };
+            ui.add(egui::Label::new(RichText::new(note).color(color)).wrap());
+        }
+        let text = match self.codes.len() {
+            0 => return self.submit_code(submit),
+            1 => "Ein Code ist gespeichert.".to_string(),
+            n => format!("{n} Codes sind gespeichert."),
+        };
+        ui.label(RichText::new(text).size(12.0).color(theme::dim()));
+        self.submit_code(submit);
+    }
+
+    fn submit_code(&mut self, submit: bool) {
+        let code = self.code_input.trim().to_uppercase();
+        if !submit || code.is_empty() {
+            return;
+        }
+        self.code_input.clear();
+        self.code_note = None;
+        if !self.codes.contains(&code) {
+            self.codes.push(code);
+            write_setting(REG_MOD_CODES, &self.codes.join("\n"));
+        }
+        let known: HashSet<(String, String)> = self.submods.iter().flat_map(|s| s.channels.iter().map(|c| (s.id.clone(), c.name.clone()))).collect();
+        self.before_code = Some(known);
+        self.load_catalog();
+    }
+
+    pub fn discord_login(&mut self, ui: &mut Ui) {
+        ui.add(egui::Label::new("Mit der passenden Rolle auf dem Discord-Server siehst du private Kanäle ohne Code.").wrap());
+        if let Some((cancel, _)) = &self.login_job {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new());
+                ui.label(RichText::new("Warte auf die Anmeldung im Browser").color(theme::dim()));
+                if ui.button("Abbrechen").clicked() {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        } else if let Some(token) = self.login.clone() {
+            ui.horizontal(|ui| {
+                // The name arrives with the catalog; offline it may never come.
+                match &self.login_name {
+                    Some(name) => {
+                        ui.label("Angemeldet als");
+                        ui.label(RichText::new(name).family(theme::semibold()).color(theme::STRONG));
+                    }
+                    None => {
+                        ui.label("Angemeldet");
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(with_icon(icon::DISCONNECT, "Abmelden")).clicked() {
+                        cred::forget(discord::CRED_TARGET);
+                        self.login = None;
+                        self.login_name = None;
+                        std::thread::spawn(move || discord::logout(&mods::server(), &token));
+                        self.load_catalog();
+                    }
+                });
+            });
+        } else {
+            if ui.add(egui::Button::new(with_icon(icon::DISCORD, "Mit Discord anmelden")).min_size(vec2(0.0, 34.0))).clicked() {
+                let (cancel, slot) = (Arc::new(AtomicBool::new(false)), LoginSlot::default());
+                let (c, s, join) = (cancel.clone(), slot.clone(), self.join_guild);
+                std::thread::spawn(move || *s.lock().unwrap() = Some(discord::login(&mods::server(), join, c, shell_open)));
+                self.login_job = Some((cancel, slot));
+                self.login_note = None;
+            }
+            if ui.checkbox(&mut self.join_guild, "Dabei dem AUBLst-Discord beitreten").changed() {
+                write_setting(REG_DISCORD_JOIN, if self.join_guild { "1" } else { "0" });
+            }
+            if let Some(note) = &self.login_note {
+                ui.add(egui::Label::new(RichText::new(note).color(theme::WARN_TEXT)).wrap());
+            }
+        }
+    }
+
+    /// Releases of every submod and the hub in one list, newest first.
+    fn news(&self) -> Vec<News> {
+        let mut list: Vec<News> = Vec::new();
+        for submod in &self.submods {
+            let history = submod.channel(&self.picks).map(|c| c.history.as_slice()).unwrap_or_default();
+            list.extend(history.iter().map(|r| (submod.name.clone(), r.clone(), self.release_is_new(submod, r))));
+        }
+        for r in self.hub_news.lock().unwrap().iter() {
+            let newer = update::newer(&r.version, env!("CARGO_PKG_VERSION"));
+            list.push(("Hub".into(), r.clone(), newer));
+        }
+        // GitHub and the mod server both write ISO dates, so the text sorts by time.
+        list.sort_by(|a, b| b.1.published_at.cmp(&a.1.published_at));
+        list
+    }
+
+    pub fn unread_news(&self) -> bool {
+        let submods = self.submods.iter().filter_map(|s| s.channel(&self.picks)?.history.first());
+        submods.chain(self.hub_news.lock().unwrap().first()).any(|r| r.published_at > self.news_seen)
+    }
+
+    pub fn news_page(&mut self, ui: &mut Ui, list_rect: egui::Rect, body_rect: egui::Rect) {
+        let news = self.news();
+        if let Some(first) = news.first().filter(|n| n.1.published_at > self.news_seen) {
+            self.news_seen = first.1.published_at.clone();
+            write_setting(REG_NEWS_SEEN, &self.news_seen);
+        }
+        let key = |n: &News| format!("{} {}", n.0, n.1.version);
+        let pick = self.news_pick.clone().filter(|k| news.iter().any(|n| key(n) == *k));
+        let pick = pick.or_else(|| news.first().map(key));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+            card(ui, "Versionen", |ui| {
+                if news.is_empty() {
+                    ui.label(RichText::new("Noch nichts geladen.").color(theme::dim()));
+                }
+                egui::ScrollArea::vertical().id_salt("news_list").auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for n in &news {
+                        let on = pick.as_deref() == Some(key(n).as_str());
+                        let (rect, item) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::click());
+                        item.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, key(n)));
+                        let painter = ui.painter();
+                        if on || item.hovered() || item.has_focus() {
+                            painter.rect_filled(rect, 6, if on { theme::button() } else { theme::boxed() });
+                        }
+                        let left = rect.left_top() + vec2(10.0, 7.0);
+                        let version = painter.text(left, egui::Align2::LEFT_TOP, &n.1.version, egui::FontId::new(13.5, theme::semibold()), theme::STRONG);
+                        let tag_color = if n.0 == "Hub" { theme::dim() } else { theme::bright() };
+                        let mut tag = painter.text(version.right_top() + vec2(7.0, 2.0), egui::Align2::LEFT_TOP, &n.0, egui::FontId::proportional(11.0), tag_color);
+                        if !n.1.from.is_empty() {
+                            tag = painter.text(tag.right_top() + vec2(7.0, 0.0), egui::Align2::LEFT_TOP, &n.1.from, egui::FontId::proportional(11.0), theme::dim());
+                        }
+                        if n.2 {
+                            painter.text(tag.right_top() + vec2(7.0, 0.0), egui::Align2::LEFT_TOP, "Neu", egui::FontId::new(11.0, theme::bold()), theme::STRONG);
+                        }
+                        let date = german_date(&n.1.published_at).unwrap_or_default();
+                        painter.text(left + vec2(0.0, 18.0), egui::Align2::LEFT_TOP, date, egui::FontId::proportional(11.5), theme::dim());
+                        if item.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            self.news_pick = Some(key(n));
+                        }
+                    }
+                });
+            });
+        });
+        let Some(open) = news.iter().find(|n| Some(key(n)) == pick) else { return };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+            card(ui, &key(open), |ui| {
+                egui::ScrollArea::vertical().id_salt(("news_body", key(open))).auto_shrink([false, true]).show(ui, |ui| {
+                    if let Some(date) = german_date(&open.1.published_at) {
+                        let from = Some(&open.1.from).filter(|f| !f.is_empty()).map(|f| format!(", aus {f}"));
+                        ui.label(RichText::new(format!("{date}{}", from.unwrap_or_default())).color(theme::dim()));
+                    }
+                    notes_view(ui, &mut self.images, &open.1.notes);
+                });
+            });
+        });
+    }
+}
+
+/// Release notes with their sections, points and pictures, see notes.rs.
+pub fn notes_view(ui: &mut Ui, images: &mut Images, text: &str) {
+    if text.trim().is_empty() {
+        ui.label(RichText::new("Keine Hinweise zu dieser Version.").color(theme::dim()));
+        return;
+    }
+    let rich = |line: &str| {
+        let mut job = egui::text::LayoutJob::default();
+        for (part, bold) in notes::spans(line) {
+            let (family, color) = if bold { (theme::semibold(), theme::STRONG) } else { (egui::FontFamily::Proportional, theme::TEXT) };
+            job.append(part, 0.0, egui::TextFormat { font_id: egui::FontId::new(13.0, family), color, ..Default::default() });
+        }
+        egui::Label::new(job).wrap()
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        for (n, block) in notes::parse(text).into_iter().enumerate() {
+            match block {
+                notes::Block::Heading(title) => {
+                    if n > 0 {
+                        ui.add_space(6.0);
+                    }
+                    ui.label(RichText::new(title).family(theme::semibold()).color(theme::STRONG));
+                }
+                notes::Block::Point(line) => {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        ui.label(RichText::new("•").color(theme::bright()));
+                        ui.vertical(|ui| ui.add(rich(&line)));
+                    });
+                }
+                notes::Block::Text(line) => {
+                    ui.add(rich(&line));
+                }
+                notes::Block::Picture { alt, url } => note_picture(ui, images, &alt, &url),
+            }
+        }
+    });
+}
+
+fn note_picture(ui: &mut Ui, images: &mut Images, alt: &str, url: &str) {
+    let width = ui.available_width();
+    match images.get(url) {
+        Picture::Ready(picture) => {
+            let size = picture.size_vec2();
+            // Small ones stay sharp, tall ones don't push the text off the page.
+            let scale = (width / size.x).min(420.0 / size.y).min(1.0);
+            let image = egui::Image::from_texture((picture.id(), size * scale)).corner_radius(6).alt_text(alt).sense(egui::Sense::click());
+            let hover = if alt.is_empty() { "Im Browser öffnen".to_string() } else { format!("{alt}\nKlicken öffnet das Bild im Browser") };
+            if ui.add(image).on_hover_text(hover).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                shell_open(url);
+            }
+        }
+        Picture::Loading => {
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 120.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 6, theme::boxed());
+            ui.put(egui::Rect::from_center_size(rect.center(), Vec2::splat(22.0)), egui::Spinner::new());
+        }
+        Picture::Missing => {
+            let text = if alt.is_empty() { "Bild nicht geladen".to_string() } else { format!("Bild nicht geladen: {alt}") };
+            ui.label(RichText::new(with_icon(icon::PICTURE, &text)).size(12.5).color(theme::dim()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn catalog(mods: Value) -> Vec<Rc<Submod>> {
+        submods(&mods::parse_catalog(&json!({ "mods": mods })))
+    }
+
+    fn entry(id: &str, name: &str, folder: &str, channels: &[(&str, &str, &str)]) -> Value {
+        let channel = |(name, version, at): &(&str, &str, &str)| {
+            json!({ "name": name, "public": true, "version": { "version": version, "folder": folder, "published_at": at } })
+        };
+        json!({ "mod_id": id, "name": name, "channels": channels.iter().map(channel).collect::<Vec<_>>() })
+    }
+
+    #[test]
+    fn every_mod_of_the_catalog_gets_a_page() {
+        let list = catalog(json!([
+            entry("AUBPlus", "AUBPlus", "AUBPlus", &[("Stabil", "0.5.7", "2026-12-21")]),
+            entry("ELBMP", "ELBMP", "ELBMP", &[("Stabil", "0.6.0", "2026-12-28"), ("Testing", "0.6.1", "2026-12-29")]),
+            entry("X_1", "X_1", "Hafen Mod", &[("Stabil", "1.0", "2026-01-01")]),
+            entry("Y", "Nordstadt", "Y", &[("Stabil", "2.0", "2026-01-01")]),
+        ]));
+        let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Elbstadt", "Hafen Mod", "Nordstadt"], "the renamed id is gone, unnamed mods show their folder");
+        assert_eq!(list[0].about.logo, "builtin:logo");
+        assert_eq!(list[1].about, About::default(), "Elbstadt's brand is only for Elbstadt");
+    }
+
+    #[test]
+    fn a_picked_channel_counts_for_its_mod_and_an_old_pick_for_all() {
+        let list = catalog(json!([
+            entry("ELBMP", "", "ELBMP", &[("Stabil", "0.6.0", "2026-12-28"), ("Testing", "0.6.1", "2026-12-29")]),
+            entry("Y", "", "Y", &[("Stabil", "2.0", "2026-01-02"), ("Testing", "2.1", "2026-01-01")]),
+        ]));
+        let shown = |stored: &str| -> Vec<String> { list.iter().map(|s| s.channel(&parse_picks(stored)).unwrap().name.clone()).collect() };
+        assert_eq!(shown(""), ["Testing", "Stabil"], "the newest version without a pick");
+        assert_eq!(shown("Testing"), ["Testing", "Testing"]);
+        assert_eq!(shown("Testing\nELBMP\tStabil"), ["Stabil", "Testing"]);
+        assert_eq!(shown("Weg"), ["Testing", "Stabil"], "a closed channel falls back");
+    }
+}

@@ -300,6 +300,12 @@ fn old_folder(mods_dir: &Path, folder: &str) -> Option<PathBuf> {
     RENAMED.iter().filter(|(_, n)| n.eq_ignore_ascii_case(folder)).map(|(o, _)| mods_dir.join(o)).find(|o| o.join(MARKER).is_file())
 }
 
+/// Where the mod lies today: under its name, or still under the one before it.
+pub fn current_folder(mods_dir: &Path, folder: &str) -> PathBuf {
+    let new = mods_dir.join(folder);
+    if new.is_dir() { new } else { old_folder(mods_dir, folder).unwrap_or(new) }
+}
+
 /// Renames an installed mod folder to `folder` when RENAMED says it had another name.
 pub fn move_renamed(mods_dir: &Path, folder: &str) -> Result<(), String> {
     let new = mods_dir.join(folder);
@@ -594,9 +600,78 @@ impl Channel {
     }
 }
 
+/// A mod's page as the catalog describes it. Every field may be missing, the page does
+/// without. Pictures are web addresses.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct About {
+    pub title: String,
+    pub tagline: String,
+    pub text: String,
+    /// "#rrggbb", tints the window while the mod is chosen.
+    pub color: String,
+    pub icon: String,
+    pub logo: String,
+    pub banner: String,
+    pub images: Vec<String>,
+    pub features: Vec<Feature>,
+    /// (label, address)
+    pub links: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Feature {
+    /// A glyph of the icon font, only for what is built in.
+    pub icon: &'static str,
+    pub title: String,
+    pub text: String,
+}
+
+impl About {
+    fn parse(v: &Value) -> About {
+        let text = |v: &Value| v.as_str().unwrap_or_default().trim().to_string();
+        // A path here would make the hub read a file, or knock at a foreign network share.
+        let picture = |v: &Value| Some(text(v)).filter(|url| crate::images::web(url, &server())).unwrap_or_default();
+        let list = |key: &str| v[key].as_array().cloned().unwrap_or_default();
+        let features = list("features").into_iter().map(|f| Feature { icon: "", title: text(&f["title"]), text: text(&f["text"]) });
+        let links = list("links").into_iter().map(|l| (text(&l["label"]), text(&l["url"]))).collect::<Vec<_>>();
+        About {
+            title: text(&v["title"]),
+            tagline: text(&v["tagline"]),
+            text: text(&v["text"]),
+            color: text(&v["color"]),
+            icon: picture(&v["icon_url"]),
+            logo: picture(&v["logo_url"]),
+            banner: picture(&v["banner_url"]),
+            images: list("images").iter().map(picture).filter(|url| !url.is_empty()).collect(),
+            features: features.filter(|f| !f.title.is_empty()).collect(),
+            // The button hands the address to Windows, which would also run a program.
+            links: links.into_iter().filter(|(label, url)| !label.is_empty() && url.starts_with("https://")).collect(),
+        }
+    }
+
+    /// `self` where the server says something, `other` for the rest.
+    pub fn or(self, other: About) -> About {
+        let text = |a: String, b: String| if a.is_empty() { b } else { a };
+        About {
+            title: text(self.title, other.title),
+            tagline: text(self.tagline, other.tagline),
+            text: text(self.text, other.text),
+            color: text(self.color, other.color),
+            icon: text(self.icon, other.icon),
+            logo: text(self.logo, other.logo),
+            banner: text(self.banner, other.banner),
+            images: if self.images.is_empty() { other.images } else { self.images },
+            features: if self.features.is_empty() { other.features } else { self.features },
+            links: if self.links.is_empty() { other.links } else { self.links },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     pub channels: Vec<Channel>,
+    /// What a mod's page shows, by mod id; only for mods the server describes.
+    pub about: HashMap<String, About>,
     pub unknown_codes: Vec<String>,
     pub login: LoginCheck,
     /// The token the request went out with, to drop a verdict that outlived a logout.
@@ -616,7 +691,11 @@ pub enum LoginCheck {
 pub fn parse_catalog(v: &Value) -> Catalog {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let mut channels = Vec::new();
+    let mut about = HashMap::new();
     for m in v["mods"].as_array().into_iter().flatten() {
+        if m["about"].is_object() {
+            about.insert(text(&m["mod_id"]), About::parse(&m["about"]));
+        }
         for c in m["channels"].as_array().into_iter().flatten() {
             let ver = &c["version"];
             let own = text(&c["name"]);
@@ -654,7 +733,7 @@ pub fn parse_catalog(v: &Value) -> Catalog {
         Value::Null if v.get("login_name").is_some() => LoginCheck::Rejected,
         _ => LoginCheck::NotSent,
     };
-    Catalog { channels, unknown_codes, login, sent_with: None }
+    Catalog { channels, about, unknown_codes, login, sent_with: None }
 }
 
 /// The login token rides in the body like the codes; without one the field stays out.
@@ -677,7 +756,7 @@ pub fn current_verdict(check: LoginCheck, sent_with: Option<&str>, current: Opti
     if sent_with == current { check } else { LoginCheck::NotSent }
 }
 
-/// Progress of an install or repair, read by the Submod tab.
+/// Progress of an install or repair, read by the submod's page.
 #[derive(Clone, Debug, Default)]
 pub struct Job {
     pub phase: String,
@@ -1050,6 +1129,29 @@ mod tests {
         move_renamed(&mods, "AUBPlus").unwrap();
         assert!(mods.join("AUBMP Hypax Submod").is_dir());
         fs::remove_dir_all(mods.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_mods_page_comes_from_the_catalog_and_may_be_missing() {
+        let mods = |about: Value| {
+            let mut m = json!({ "mod_id": "X", "name": "X", "channels": [{ "name": "Stabil", "version": { "version": "1.0", "folder": "X" } }] });
+            if !about.is_null() {
+                m["about"] = about;
+            }
+            parse_catalog(&json!({ "mods": [m] }))
+        };
+        assert!(mods(Value::Null).about.is_empty());
+        assert_eq!(mods(Value::Null).channels.len(), 1);
+        let about = mods(json!({
+            "title": "Hafen", "features": [{ "title": "Kran" }, { "text": "ohne Titel" }], "images": ["https://x/1.jpg", 7],
+            "links": [{ "label": "Forum", "url": "https://x" }, { "label": "Böse", "url": "C:\\Windows\\cmd.exe" }]
+        }));
+        let about = about.about["X"].clone();
+        assert_eq!((about.title.as_str(), about.features.len(), about.images.len()), ("Hafen", 1, 1));
+        assert_eq!(about.links, [("Forum".to_string(), "https://x".to_string())]);
+
+        let merged = about.or(About { title: "Alt".into(), tagline: "Bleibt".into(), ..Default::default() });
+        assert_eq!((merged.title.as_str(), merged.tagline.as_str()), ("Hafen", "Bleibt"));
     }
 
     #[test]
