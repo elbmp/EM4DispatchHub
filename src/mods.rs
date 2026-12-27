@@ -593,6 +593,16 @@ pub struct Release {
     pub from: String,
 }
 
+/// What people read for a channel. The names themselves stay as they are: hubs out there keep
+/// their pick under them, and the server announces "Stabil" on Discord.
+pub fn channel_label(name: &str) -> &str {
+    match name {
+        "Stabil" => "Stable",
+        "Test" | "Testing" => "Beta",
+        other => other,
+    }
+}
+
 impl Channel {
     /// How many versions came out after `installed`, if the server lists it.
     pub fn behind(&self, installed: &str) -> Option<usize> {

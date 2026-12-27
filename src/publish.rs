@@ -1,21 +1,20 @@
-//! `EM4DispatchHub.exe --publish`: a small window of its own for the mod author. It checks the
-//! mod folder, works out the delta against the local AUBMP, uploads only the files the
-//! server lacks and publishes the version or leaves it as a draft. Players never see it.
+//! The page for the mod author. It checks the mod folder, works out the delta against the
+//! local AUBMP, uploads only the files the server lacks and publishes the version or leaves
+//! it as a draft. Players never see it: the side bar lists it only for operators.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use eframe::egui::{self, RichText, vec2};
+use eframe::egui::{self, Align, Layout, Margin, Rect, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 
 use crate::mods::{self, Entry, HashCache, Origin};
 use crate::theme::icon;
-use crate::{REG_GAME_DIR, adapter, cred, discord, notes, read_setting, theme, with_icon, write_setting};
+use crate::{adapter, cred, read_setting, theme, with_icon, write_setting};
 
 /// Players' saves and the dispatch config with their own server_path stay theirs.
 const KEEP: &[&str] = &["Save/**", "4_LST/*.cfg"];
@@ -281,6 +280,12 @@ pub fn next_version<'a>(versions: impl Iterator<Item = &'a str>) -> Option<Strin
     Some(top.iter().map(u64::to_string).collect::<Vec<_>>().join("."))
 }
 
+/// The version the mod's own name announces, as long as it is free; otherwise the next number.
+fn suggested_version(named: Option<&str>, all: &[(String, String)]) -> String {
+    let free = |v: &&str| !all.iter().any(|(taken, status)| taken == v && status != "draft");
+    named.filter(free).map(str::to_string).or_else(|| next_version(all.iter().map(|(v, _)| v.as_str()))).unwrap_or_default()
+}
+
 // ------------------------------------------------------------------ upload
 
 /// Who publishes: an operator signed in with Discord, or the operator key as a fallback.
@@ -377,10 +382,10 @@ fn upload(r: &Release, files: &[(String, u64, String)], status: &Mutex<Status>) 
     mods::post_json(&http, &format!("{}/mods/{}/versions", r.server, r.mod_id), auth, &body)?;
     let count = if missing.len() == 1 { "1 Datei".to_string() } else { format!("{} Dateien", missing.len()) };
     if r.draft {
-        return Ok(format!("{} {} liegt als Entwurf in {}. {count} hochgeladen. Freigeben geht in der Zentrale.", r.mod_name, r.version, r.channel));
+        return Ok(format!("{} {} liegt als Entwurf in {}. {count} hochgeladen. Freigeben geht in der Zentrale.", r.mod_name, r.version, mods::channel_label(&r.channel)));
     }
     let published = mods::post_json(&http, &format!("{}/mods/{}/versions/{}/publish", r.server, r.mod_id, r.version), auth, &json!({}))?;
-    let mut done = format!("{} {} ist in {} veröffentlicht. {count} hochgeladen.", r.mod_name, r.version, r.channel);
+    let mut done = format!("{} {} ist in {} veröffentlicht. {count} hochgeladen.", r.mod_name, r.version, mods::channel_label(&r.channel));
     // The server posts the changelog to Discord; the version is out even when that fails.
     if let Some(e) = published["discord_error"].as_str() {
         adapter::log_error(&format!("Discord-Meldung zu {} {} fehlgeschlagen: {e}", r.mod_id, r.version));
@@ -389,26 +394,18 @@ fn upload(r: &Release, files: &[(String, u64, String)], status: &Mutex<Status>) 
     Ok(done)
 }
 
-// ------------------------------------------------------------------ window
+// ------------------------------------------------------------------ page
 
 /// What a worker thread hands back: None while it runs.
 type Slot<T> = Arc<Mutex<Option<Result<T, String>>>>;
 
-/// What the server says about the publisher: the Discord name and the Zentrale's releases.
-struct ServerInfo {
-    name: Option<String>,
+/// The server let us in: as whom, and the Zentrale's releases.
+struct Access {
+    auth: Auth,
     releases: Value,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Step {
-    Check,
-    Version,
-    Upload,
-    Done,
-}
-
-/// The state of the mod folder, read when the window opens or the folder changes.
+/// The state of the mod folder, read again before every upload.
 #[derive(Default)]
 struct Checks {
     game_running: bool,
@@ -421,7 +418,22 @@ struct Checks {
     base_ok: bool,
 }
 
-struct PublishApp {
+/// One line of the check list; the upload waits until all are fine.
+struct Check {
+    ok: bool,
+    title: String,
+    detail: String,
+}
+
+pub struct Page {
+    /// Started with --publish: shown without rights too, that is where the operator key goes in.
+    pub forced: bool,
+    /// The login the server was asked about last.
+    asked: Option<Option<String>>,
+    answer: Slot<Access>,
+    access: Option<Result<Access, String>>,
+    key: Option<String>,
+    key_input: String,
     game_dir: String,
     folders: Vec<String>,
     folder: String,
@@ -432,119 +444,144 @@ struct PublishApp {
     mod_id: String,
     channel: String,
     version: String,
+    /// What the hub filled into the version field; the author's own text stays.
+    suggested: String,
     notes: String,
-    images: crate::Images,
     preview: bool,
     draft: bool,
-    step: Step,
+    confirm: bool,
     checks: Checks,
     dev_flag_ok: bool,
-    login: Option<String>,
-    login_job: Option<(Arc<AtomicBool>, Slot<discord::Login>)>,
-    login_note: Option<String>,
-    key: Option<String>,
-    key_input: String,
-    /// The author picked the key over Discord.
-    use_key: bool,
-    delta: Slot<Delta>,
+    comparing: Slot<Delta>,
     counting: Arc<Mutex<(usize, usize)>>,
+    delta: Option<Result<Delta, String>>,
+    /// The upload starts once the folder is compared again.
+    queued: bool,
     busy: bool,
     status: Arc<Mutex<Status>>,
-    server: Slot<ServerInfo>,
-    /// Who the server answer above was asked as.
-    server_auth: Option<Auth>,
-    /// The version field was filled from the list once; later the author's text stays.
-    suggested: bool,
+    result: Option<Result<String, String>>,
 }
 
-impl PublishApp {
-    fn new(ctx: &egui::Context) -> Self {
-        let game_dir = read_setting(REG_GAME_DIR, "");
+impl Page {
+    pub fn new(forced: bool) -> Self {
         let folder = read_setting("PublishFolder", "ELBMP WIP");
-        let mut app = PublishApp {
+        Page {
+            forced,
+            asked: None,
+            answer: Arc::default(),
+            access: None,
+            key: cred::load(CRED_TARGET),
+            key_input: String::new(),
+            game_dir: String::new(),
             folders: Vec::new(),
             target: read_setting("PublishTarget", &default_target(&folder)),
             folder,
             base_folder: read_setting("PublishBase", "AUBMP"),
             base_label: read_setting("PublishBaseLabel", ""),
             mod_id: read_setting("PublishModId", "ELBMP"),
-            channel: read_setting("PublishChannel", "Test"),
+            channel: read_setting("PublishChannel", "Testing"),
             version: String::new(),
+            suggested: String::new(),
             notes: String::new(),
-            images: crate::Images::new(ctx),
             preview: false,
             draft: false,
-            step: Step::Check,
+            confirm: false,
             checks: Checks::default(),
             dev_flag_ok: false,
-            login: cred::load(discord::CRED_TARGET),
-            login_job: None,
-            login_note: None,
-            key: cred::load(CRED_TARGET),
-            key_input: String::new(),
-            use_key: false,
-            delta: Arc::default(),
+            comparing: Arc::default(),
             counting: Arc::default(),
+            delta: None,
+            queued: false,
             busy: false,
             status: Arc::default(),
-            server: Arc::default(),
-            server_auth: None,
-            suggested: false,
-            game_dir,
-        };
-        app.list_folders();
-        app.refresh();
-        app.load_server();
-        app
-    }
-
-    fn auth(&self) -> Option<Auth> {
-        match (&self.login, &self.key) {
-            (Some(token), _) if !self.use_key => Some(Auth::Login(token.clone())),
-            (_, Some(key)) => Some(Auth::Key(key.clone())),
-            _ => None,
+            result: None,
         }
     }
 
-    fn load_server(&mut self) {
-        self.server_auth = self.auth();
-        let slot = self.server.clone();
-        *slot.lock().unwrap() = None;
-        self.suggested = false;
-        let Some(auth) = self.server_auth.clone() else { return };
+    // ------------------------------------------------------------- rights
+
+    pub fn operator(&self) -> bool {
+        matches!(self.access, Some(Ok(_)))
+    }
+
+    /// An upload is running or about to.
+    pub fn busy(&self) -> bool {
+        self.busy || self.queued
+    }
+
+    /// Asks again at the next `poll`, unless the server already said yes.
+    pub fn retry(&mut self) {
+        if !self.operator() {
+            self.asked = None;
+        }
+    }
+
+    /// Only operators get the version list, so the answer also says who may publish.
+    fn ask(&mut self, login: Option<&str>) {
+        self.asked = Some(login.map(str::to_string));
+        self.access = None;
+        self.answer = Arc::default();
+        let ways: Vec<Auth> = login.map(|t| Auth::Login(t.into())).into_iter().chain(self.key.clone().map(Auth::Key)).collect();
+        if ways.is_empty() {
+            return;
+        }
+        let slot = self.answer.clone();
         std::thread::spawn(move || {
-            let server = mods::server();
-            let name = match &auth {
-                Auth::Login(token) => match mods::fetch_catalog(&server, &[], Some(token)).map(|c| c.login) {
-                    Ok(mods::LoginCheck::Valid(name)) => Some(name),
-                    _ => None,
-                },
-                Auth::Key(_) => None,
-            };
             // shortcut: the adapter API has no version list, so this asks the Zentrale's
             // action on api.php beside it; give the API its own route once a second client needs one.
-            let url = format!("{}?action=admin_mod_releases", server.replace("adapter.php/v1", "api.php"));
-            let result = mods::post_json(&mods::agent(Duration::from_secs(15)), &url, Some(auth.header()), &json!({}));
-            *slot.lock().unwrap() = Some(result.map(|releases| ServerInfo { name, releases }));
+            let url = format!("{}?action=admin_mod_releases", mods::server().replace("adapter.php/v1", "api.php"));
+            let http = mods::agent(Duration::from_secs(15));
+            let mut answer = Err(String::new());
+            for auth in ways {
+                answer = mods::post_json(&http, &url, Some(auth.header()), &json!({})).map(|releases| Access { auth: auth.clone(), releases });
+                if answer.is_ok() {
+                    break;
+                }
+            }
+            *slot.lock().unwrap() = Some(answer);
         });
     }
 
-    /// The server's releases once it has answered, an empty list before.
-    fn releases(&self) -> Value {
-        match self.server.lock().unwrap().as_ref() {
-            Some(Ok(info)) => info.releases.clone(),
-            _ => Value::Null,
+    fn releases(&self) -> &Value {
+        match &self.access {
+            Some(Ok(access)) => &access.releases,
+            _ => &Value::Null,
         }
     }
 
-    fn mod_name(&self) -> String {
-        let id = self.mod_id.trim();
-        self.releases()["mod_names"][id].as_str().unwrap_or(id).to_string()
+    // ------------------------------------------------------------- work
+
+    /// Takes what the threads finished, on every page. Returns the end of an upload.
+    pub fn poll(&mut self, login: Option<&str>, game_running: bool) -> Option<Result<String, String>> {
+        self.checks.game_running = game_running;
+        if self.asked.as_ref().is_none_or(|asked| asked.as_deref() != login) && !self.busy() {
+            self.ask(login);
+        }
+        let answer = self.answer.lock().unwrap().take();
+        if answer.is_some() {
+            self.access = answer;
+            self.suggest();
+        }
+        let delta = self.comparing.lock().unwrap().take();
+        if delta.is_some() {
+            self.delta = delta;
+            if std::mem::take(&mut self.queued) && self.blocked().is_none() {
+                self.upload();
+            }
+        }
+        let result = if self.busy { self.status.lock().unwrap().result.take() } else { None }?;
+        self.busy = false;
+        self.result = Some(result.clone());
+        Some(result)
     }
 
-    fn list_folders(&mut self) {
-        let mods = Path::new(&self.game_dir).join("Mods");
-        self.folders = fs::read_dir(mods)
+    /// The page is shown again: folders and files may have changed meanwhile.
+    pub fn open(&mut self, game_dir: &str) {
+        if self.busy() {
+            return;
+        }
+        self.game_dir = game_dir.to_string();
+        self.folders = fs::read_dir(self.mods_dir())
             .into_iter()
             .flatten()
             .flatten()
@@ -552,30 +589,29 @@ impl PublishApp {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         self.folders.sort();
+        self.refresh();
     }
 
     fn mods_dir(&self) -> PathBuf {
         Path::new(&self.game_dir).join("Mods")
     }
 
-    /// Reads the folder's state again and starts the delta.
+    /// Reads the folder's state again and starts the comparison with the base.
     fn refresh(&mut self) {
-        let mod_dir = self.mods_dir().join(&self.folder);
-        let (configs, foreign_configs) = foreign_configs(&mod_dir, host_of(&mods::server()));
-        let base_ok = fs::read_dir(self.mods_dir().join(&self.base_folder)).is_ok_and(|mut d| d.next().is_some());
-        self.checks = Checks { game_running: adapter::game_running(), configs, foreign_configs, name: release_name(&mod_dir), dev_flag: dev_flag_on(&mod_dir), base_ok };
-        self.dev_flag_ok = false;
-        *self.delta.lock().unwrap() = None;
-        if self.folder != self.base_folder {
-            self.compute();
-        }
-    }
-
-    fn compute(&mut self) {
-        // Fresh slots: a run for the folder picked before writes into one nobody reads any more.
-        (self.delta, self.counting) = (Arc::default(), Arc::default());
         let (mod_dir, base_dir) = (self.mods_dir().join(&self.folder), self.mods_dir().join(&self.base_folder));
-        let (slot, counting) = (self.delta.clone(), self.counting.clone());
+        let (configs, foreign_configs) = foreign_configs(&mod_dir, host_of(&mods::server()));
+        let base_ok = fs::read_dir(&base_dir).is_ok_and(|mut d| d.next().is_some());
+        let game_running = self.checks.game_running;
+        self.checks = Checks { game_running, configs, foreign_configs, name: release_name(&mod_dir), dev_flag: dev_flag_on(&mod_dir), base_ok };
+        self.suggest();
+        self.delta = None;
+        // Fresh slots: a run for the folder picked before writes into one nobody reads any more.
+        (self.comparing, self.counting) = (Arc::default(), Arc::default());
+        if self.folder == self.base_folder || !base_ok {
+            self.queued = false;
+            return;
+        }
+        let (slot, counting) = (self.comparing.clone(), self.counting.clone());
         std::thread::spawn(move || {
             let mut cache = HashCache::load(adapter::beside_exe("hashcache.json"));
             static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -589,13 +625,120 @@ impl PublishApp {
         });
     }
 
-    fn publish(&mut self) {
-        let Some(auth) = self.auth() else { return };
-        let guard = self.delta.lock().unwrap();
-        let Some(Ok(d)) = guard.as_ref() else { return };
+    fn mod_name(&self) -> String {
+        let id = self.mod_id.trim();
+        self.releases()["mod_names"][id].as_str().unwrap_or(id).to_string()
+    }
+
+    /// Fills in the version until the author types one, and a channel that exists.
+    fn suggest(&mut self) {
+        if !self.operator() {
+            return;
+        }
+        let id = self.mod_id.trim();
+        let all = mod_versions(self.releases(), id);
+        let channels = self.channels();
+        if self.version == self.suggested {
+            let named = self.checks.name.as_ref().and_then(|(_, release)| name_version(release));
+            self.suggested = suggested_version(named, &all);
+            self.version = self.suggested.clone();
+        }
+        if !channels.iter().any(|(name, _)| *name == self.channel) {
+            // A private channel when the saved one is gone, so a mix-up doesn't go out to everyone.
+            self.channel = channels.iter().find(|(_, public)| !public).unwrap_or(&channels[0]).0.clone();
+        }
+    }
+
+    fn public(&self) -> bool {
+        self.channels().iter().any(|(name, public)| *name == self.channel && *public)
+    }
+
+    /// A mod the server doesn't know yet gets one of the usual two, private until the
+    /// Zentrale opens it.
+    fn channels(&self) -> Vec<(String, bool)> {
+        let channels = server_channels(self.releases(), self.mod_id.trim());
+        if channels.is_empty() { vec![("Stabil".into(), false), ("Testing".into(), false)] } else { channels }
+    }
+
+    fn check_list(&self) -> Vec<Check> {
+        let c = &self.checks;
+        let mut list = Vec::new();
+        let mut check = |ok: bool, title: String, detail: String| list.push(Check { ok, title, detail });
+        check(!c.game_running, if c.game_running { "Emergency 4 läuft noch, bitte schließen" } else { "Emergency 4 ist geschlossen" }.into(), String::new());
+        match &c.name {
+            None => check(false, format!("In {} fehlt e4mod.info oder sie lässt sich nicht lesen", self.folder), String::new()),
+            Some((_, release)) if release.to_lowercase().contains("wip") => {
+                check(false, format!("Name im Spiel enthält noch WIP: {release}"), "Der Hub nimmt nur ein freistehendes WIP heraus, bitte e4mod.info anpassen.".into());
+            }
+            Some((file, release)) => {
+                let detail = if file == release { String::new() } else { "Das WIP nimmt der Hub beim Hochladen heraus.".into() };
+                check(true, format!("Name im Spiel: {release}"), detail);
+            }
+        }
+        if c.configs > 0 {
+            let server = mods::server();
+            let host = host_of(&server);
+            let foreign = c.foreign_configs.iter().map(|n| format!("4_LST/{n}")).collect::<Vec<_>>().join(", ");
+            let ok = foreign.is_empty();
+            check(ok, format!("Leitstellen-Config zeigt {}auf {host}", if ok { "" } else { "nicht " }), foreign);
+        }
+        if c.dev_flag {
+            check(self.dev_flag_ok, "Entwickler-Schalter ist an: ORGL_DEV = true".into(), DEV_FLAG_FILE.into());
+        }
+        let target = self.target.trim();
+        if !mods::folder_name(target) || target.eq_ignore_ascii_case(&self.base_folder) {
+            check(false, "Zielordner ist kein gültiger Ordnername oder die Basis selbst".into(), String::new());
+        }
+        if self.folder == self.base_folder {
+            check(false, "Mod-Ordner und Basis sind derselbe Ordner".into(), String::new());
+        } else if !c.base_ok {
+            check(false, format!("Die Basis {} fehlt oder ist leer", self.base_folder), String::new());
+        }
+        if self.base_label.trim().is_empty() || self.mod_id.trim().is_empty() {
+            check(false, "AUBMP-Version oder Mod-ID fehlt".into(), "Steht unter Weitere Einstellungen.".into());
+        }
+        list
+    }
+
+    /// The server takes a version number once per mod; only a draft may be replaced.
+    fn taken(&self) -> Option<String> {
+        let versions = mod_versions(self.releases(), self.mod_id.trim());
+        let mut same = versions.into_iter().filter(|(v, _)| v == self.version.trim()).map(|(_, status)| status).collect::<Vec<_>>();
+        same.sort_by_key(|status| status == "draft");
+        same.into_iter().next()
+    }
+
+    /// Why nothing can go out right now.
+    fn blocked(&self) -> Option<String> {
+        if !self.operator() {
+            return Some("Dafür fehlen die Betreiberrechte".into());
+        }
+        if let Some(check) = self.check_list().into_iter().find(|c| !c.ok) {
+            return Some(check.title);
+        }
+        match &self.delta {
+            None => return Some("Der Vergleich mit der Basis läuft noch".into()),
+            Some(Err(e)) => return Some(e.clone()),
+            Some(Ok(_)) => {}
+        }
+        if self.version.trim().is_empty() || self.channel.trim().is_empty() {
+            return Some("Version oder Kanal fehlt".into());
+        }
+        self.taken().filter(|status| status != "draft").map(|_| format!("Version {} gibt es schon", self.version.trim()))
+    }
+
+    /// Compares once more before anything goes out: the page may have been open for hours.
+    fn start(&mut self) {
+        self.result = None;
+        self.queued = true;
+        self.refresh();
+    }
+
+    fn upload(&mut self) {
+        let (Some(Ok(access)), Some(Ok(d))) = (&self.access, &self.delta) else { return };
         let release = Release {
             server: mods::server(),
-            auth,
+            auth: access.auth.clone(),
             mod_id: self.mod_id.trim().into(),
             mod_name: self.mod_name(),
             channel: self.channel.trim().into(),
@@ -607,7 +750,6 @@ impl PublishApp {
             draft: self.draft,
         };
         let files = d.upload.clone();
-        drop(guard);
         for (name, value) in [
             ("PublishFolder", &self.folder),
             ("PublishTarget", &self.target),
@@ -619,7 +761,7 @@ impl PublishApp {
             write_setting(name, value);
         }
         self.busy = true;
-        *self.status.lock().unwrap() = Status::default();
+        self.status = Arc::default();
         let status = self.status.clone();
         std::thread::spawn(move || {
             let result = upload(&release, &files, &status);
@@ -627,477 +769,357 @@ impl PublishApp {
         });
     }
 
-    fn target_ok(&self) -> bool {
-        let t = self.target.trim();
-        mods::folder_name(t) && !t.eq_ignore_ascii_case(&self.base_folder)
+    fn next(&mut self) {
+        self.result = None;
+        self.notes.clear();
+        self.draft = false;
+        self.version = self.suggested.clone();
+        self.asked = None;
+        self.refresh();
     }
 
-    fn steps(&self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 18.0;
-            for (n, (step, name)) in [(Step::Check, "Stand prüfen"), (Step::Version, "Version"), (Step::Upload, "Hochladen")].into_iter().enumerate() {
-                let current = self.step == step || (self.step == Step::Done && step == Step::Upload);
-                let color = if current { theme::STRONG } else { theme::dim() };
-                let text = RichText::new(format!("{} {name}", n + 1)).color(color);
-                ui.label(if current { text.family(theme::semibold()) } else { text });
-            }
-        });
-        ui.separator();
-    }
+    // ------------------------------------------------------------- drawing
 
-    // ------------------------------------------------------------- sign-in
-
-    fn signed_in(&mut self, ui: &mut egui::Ui) {
-        let done = self.login_job.as_ref().and_then(|(_, slot)| slot.lock().unwrap().take());
-        if let Some(result) = done {
-            self.login_job = None;
-            match result.and_then(|l| cred::store(discord::CRED_TARGET, &l.token).map(|()| l.token)) {
-                Ok(token) => {
-                    self.login = Some(token);
-                    self.use_key = false;
-                    self.load_server();
-                }
-                Err(e) => self.login_note = Some(e),
-            }
+    pub fn show(&mut self, ui: &mut Ui, images: &mut crate::Images, area: Rect) {
+        const STRIP: f32 = 68.0;
+        let at = |rect: Rect| egui::UiBuilder::new().max_rect(rect);
+        if !self.operator() {
+            ui.scope_builder(at(area.with_max_x(area.left() + area.width().min(520.0))), |ui| crate::card(ui, "Betreiberrechte", |ui| self.no_rights(ui)));
+            return;
         }
-        let answer = match self.server.lock().unwrap().as_ref() {
-            None => None,
-            Some(Ok(info)) => Some(Ok(info.name.clone())),
-            Some(Err(e)) => Some(Err(e.clone())),
+        let (left, right) = crate::columns(area.with_max_y(area.bottom() - STRIP - 14.0), 0.44);
+        let idle = !self.busy();
+        ui.scope_builder(at(left), |ui| {
+            egui::ScrollArea::vertical().id_salt("publish_left").show(ui, |ui| {
+                crate::card(ui, "Mod", |ui| _ = ui.add_enabled_ui(idle, |ui| self.what(ui)));
+                crate::panel(ui, |ui| _ = ui.add_enabled_ui(idle, |ui| self.check_card(ui)));
+            });
+        });
+        ui.scope_builder(at(right), |ui| {
+            egui::ScrollArea::vertical().id_salt("publish_right").show(ui, |ui| {
+                crate::card(ui, "Version", |ui| _ = ui.add_enabled_ui(idle, |ui| self.version_card(ui)));
+                // The notes take what is left of the window, but never less than a few lines.
+                crate::panel(ui, |ui| _ = ui.add_enabled_ui(idle, |ui| self.notes_card(ui, images, right.bottom())));
+            });
+        });
+        ui.scope_builder(at(area.with_min_y(area.bottom() - STRIP)), |ui| self.strip(ui));
+        self.confirm_dialog(ui.ctx());
+    }
+
+    fn no_rights(&mut self, ui: &mut Ui) {
+        let waiting = self.access.is_none() && matches!(self.asked, Some(Some(_))) || self.access.is_none() && self.key.is_some();
+        let text = match &self.access {
+            _ if waiting => "Frage den Server nach deinen Rechten.".to_string(),
+            Some(Err(e)) => e.clone(),
+            _ => "Veröffentlichen darf, wer mit einem Betreiberkonto bei Discord angemeldet ist. Anmelden geht auf der Seite Zugänge.".into(),
         };
-        let line = |ui: &mut egui::Ui, color, text: String| ui.label(RichText::new(text).color(color));
-        match (&self.server_auth, answer) {
-            (_, _) if self.login_job.is_some() => {
-                line(ui, theme::dim(), "Warte auf die Anmeldung im Browser".into());
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
-                if ui.button("Abbrechen").clicked()
-                    && let Some((cancel, _)) = self.login_job.take()
-                {
-                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                return;
-            }
-            (Some(_), None) => {
-                line(ui, theme::dim(), "Frage den Server nach deinen Rechten".into());
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
-                return;
-            }
-            (Some(Auth::Login(_)), Some(Ok(name))) => {
-                let who = name.map_or_else(|| "Mit Discord angemeldet".to_string(), |n| format!("Mit Discord angemeldet als {n}"));
-                line(ui, theme::GOOD_TEXT, format!("{who}, Betreiber"));
-                return;
-            }
-            (Some(Auth::Key(_)), Some(Ok(_))) => {
-                ui.horizontal(|ui| {
-                    line(ui, theme::TEXT, "Mit Betreiberschlüssel".into());
-                    if ui.add_enabled(!self.busy, egui::Button::new("Schlüssel vergessen")).clicked() {
-                        cred::forget(CRED_TARGET);
-                        self.key = None;
-                        self.use_key = false;
-                        self.load_server();
+        ui.add(egui::Label::new(RichText::new(text).color(if matches!(self.access, Some(Err(_))) { theme::BAD_TEXT } else { theme::TEXT })).wrap());
+        if waiting {
+            return;
+        }
+        small(ui, "Ist Discord nicht erreichbar, geht es auch mit dem Betreiberschlüssel.");
+        ui.horizontal(|ui| {
+            let field = egui::TextEdit::singleline(&mut self.key_input).password(true).hint_text("Betreiberschlüssel").margin(Margin::symmetric(10, 8));
+            ui.add(field.desired_width((ui.available_width() - 120.0).max(100.0)));
+            if ui.add_enabled(!self.key_input.trim().is_empty(), egui::Button::new("Speichern").min_size(vec2(100.0, 34.0))).clicked() {
+                let key = std::mem::take(&mut self.key_input).trim().to_string();
+                match cred::store(CRED_TARGET, &key) {
+                    Ok(()) => {
+                        self.key = Some(key);
+                        self.asked = None;
                     }
-                });
-                return;
-            }
-            (Some(Auth::Login(_)), Some(Err(e))) => {
-                line(ui, theme::BAD_TEXT, e);
-            }
-            (Some(Auth::Key(_)), Some(Err(e))) => {
-                line(ui, theme::BAD_TEXT, e);
-                if ui.button("Anderen Schlüssel eingeben").clicked() {
-                    cred::forget(CRED_TARGET);
-                    self.key = None;
-                    self.load_server();
+                    Err(e) => self.access = Some(Err(e)),
                 }
-                return;
-            }
-            (None, _) => {}
-        }
-        if let Some(note) = &self.login_note {
-            line(ui, theme::BAD_TEXT, note.clone());
-        }
-        ui.horizontal_wrapped(|ui| {
-            let again = if self.login.is_some() { "Mit anderem Discord-Konto anmelden" } else { "Mit Discord anmelden" };
-            if ui.button(with_icon(icon::DISCORD, again)).clicked() {
-                let (cancel, slot): (Arc<AtomicBool>, Slot<discord::Login>) = (Arc::default(), Arc::default());
-                let (c, s) = (cancel.clone(), slot.clone());
-                std::thread::spawn(move || *s.lock().unwrap() = Some(discord::login(&mods::server(), false, c, crate::shell_open)));
-                self.login_job = Some((cancel, slot));
-                self.login_note = None;
             }
         });
-        if self.key.is_none() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Oder mit Betreiberschlüssel").color(theme::dim()));
-                ui.add(egui::TextEdit::singleline(&mut self.key_input).password(true).hint_text("Betreiberschlüssel").desired_width(200.0));
-                if ui.add_enabled(!self.key_input.trim().is_empty(), egui::Button::new("Speichern")).clicked() {
-                    let key = self.key_input.trim().to_string();
-                    match cred::store(CRED_TARGET, &key) {
-                        Ok(()) => {
-                            self.key = Some(key);
-                            self.use_key = true;
-                            self.load_server();
-                        }
-                        Err(e) => self.login_note = Some(e),
-                    }
-                    self.key_input.clear();
-                }
-            });
-        } else if matches!(self.server_auth, Some(Auth::Login(_))) && ui.button("Mit Betreiberschlüssel weiter").clicked() {
-            self.use_key = true;
-            self.load_server();
+        if self.key.is_some() && ui.button("Gespeicherten Schlüssel vergessen").clicked() {
+            cred::forget(CRED_TARGET);
+            self.key = None;
+            self.asked = None;
         }
     }
 
-    // ------------------------------------------------------------- step 1
-
-    fn check_page(&mut self, ui: &mut egui::Ui) {
-        self.signed_in(ui);
-        ui.add_space(4.0);
-        ui.label(RichText::new("Was soll raus?").size(15.0).color(theme::STRONG));
+    fn what(&mut self, ui: &mut Ui) {
         let before = (self.folder.clone(), self.base_folder.clone());
-        egui::Grid::new("what").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
-            ui.label("Spielordner");
-            ui.add(egui::Label::new(&self.game_dir).truncate());
-            ui.end_row();
-            ui.label("Mod-Ordner");
-            ui.vertical(|ui| {
-                egui::ComboBox::from_id_salt("folder").width(320.0).selected_text(self.folder.as_str()).show_ui(ui, |ui| {
-                    for f in &self.folders {
-                        ui.selectable_value(&mut self.folder, f.clone(), f);
-                    }
-                });
-                let base = format!("{} {}", self.base_folder, self.base_label.trim());
-                let text = format!("Spieler bekommen ihn als „{}“, gegen {}.", self.target.trim(), base.trim());
-                ui.label(RichText::new(text).size(11.5).color(theme::dim()));
+        let mod_id = self.mod_id.clone();
+        let folders = |ui: &mut Ui, id: &str, width: f32, value: &mut String, all: &[String]| {
+            egui::ComboBox::from_id_salt(id).width(width).selected_text(value.as_str()).show_ui(ui, |ui| {
+                for f in all {
+                    ui.selectable_value(value, f.clone(), f);
+                }
             });
-            ui.end_row();
-        });
-        egui::CollapsingHeader::new("Weitere Einstellungen (Zielordner, Basis, AUBMP-Version, Mod-ID)").show(ui, |ui| {
-            egui::Grid::new("more").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
-                ui.label("Zielordner bei Spielern");
-                ui.add(egui::TextEdit::singleline(&mut self.target).hint_text("Ordner unter Mods").desired_width(300.0));
-                ui.end_row();
-                ui.label("Basis");
-                egui::ComboBox::from_id_salt("base").width(300.0).selected_text(self.base_folder.as_str()).show_ui(ui, |ui| {
-                    for f in &self.folders {
-                        ui.selectable_value(&mut self.base_folder, f.clone(), f);
-                    }
-                });
-                ui.end_row();
-                ui.label("AUBMP-Version");
-                ui.add(egui::TextEdit::singleline(&mut self.base_label).hint_text("z. B. 1.1").desired_width(300.0));
-                ui.end_row();
-                ui.label("Mod-ID");
-                ui.add(egui::TextEdit::singleline(&mut self.mod_id).hint_text("wie in der Config").desired_width(300.0));
+        };
+        folders(ui, "folder", ui.available_width(), &mut self.folder, &self.folders);
+        small(ui, &format!("Bei Spielern Mods\\{}, braucht {} {}", self.target.trim(), self.base_folder, self.base_label.trim()));
+        egui::CollapsingHeader::new(RichText::new("Weitere Einstellungen").size(12.5).color(theme::dim())).show(ui, |ui| {
+            egui::Grid::new("more").num_columns(2).spacing(vec2(12.0, 8.0)).show(ui, |ui| {
+                let width = (ui.available_width() - 110.0).max(80.0);
+                let mut field = |label: &str, value: &mut String, hint: &str| {
+                    ui.label(RichText::new(label).size(12.5));
+                    ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(width));
+                    ui.end_row();
+                };
+                field("Zielordner", &mut self.target, "Ordner unter Mods");
+                field("AUBMP-Version", &mut self.base_label, "z. B. 1.1");
+                field("Mod-ID", &mut self.mod_id, "wie in der Config");
+                ui.label(RichText::new("Basis").size(12.5));
+                folders(ui, "base", width, &mut self.base_folder, &self.folders);
                 ui.end_row();
             });
         });
+        if self.mod_id != mod_id {
+            self.suggest();
+        }
         if self.folder != before.0 {
             self.target = default_target(&self.folder);
+            self.dev_flag_ok = false;
         }
-        if (self.folder.clone(), self.base_folder.clone()) != before {
+        if (&self.folder, &self.base_folder) != (&before.0, &before.1) {
             self.refresh();
         }
+    }
 
-        ui.add_space(4.0);
-        let check = |ui: &mut egui::Ui, ok: bool, title: String, detail: Option<String>| {
+    fn check_card(&mut self, ui: &mut Ui) {
+        let list = self.check_list();
+        let open = list.iter().filter(|c| !c.ok).count();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Prüfung").size(14.5).family(theme::semibold()).color(theme::STRONG));
+            ui.add_space(4.0);
+            let (text, color) = if open == 0 { ("Alles in Ordnung".into(), theme::GOOD_TEXT) } else { (format!("{open} offen"), theme::BAD_TEXT) };
+            let at = ui.cursor().left_center();
+            let mark = crate::pill(ui.painter(), at, egui::Align2::LEFT_CENTER, &text, color);
+            ui.advance_cursor_after_rect(mark);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if crate::window::button(ui, icon::REFRESH, "Erneut prüfen").clicked() {
+                    self.refresh();
+                }
+            });
+        });
+        ui.spacing_mut().interact_size.y = 18.0;
+        for check in &list {
             ui.horizontal_top(|ui| {
-                let (glyph, color) = if ok { (icon::GOOD, theme::GOOD_TEXT) } else { (icon::WARN, theme::BAD_TEXT) };
-                ui.label(RichText::new(glyph).color(color));
+                let (glyph, color) = if check.ok { (icon::GOOD, theme::GOOD_TEXT) } else { (icon::WARN, theme::BAD_TEXT) };
+                ui.label(RichText::new(glyph).size(15.0).color(color));
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(title).color(if ok { theme::TEXT } else { theme::BAD_TEXT }));
-                    if let Some(detail) = detail {
-                        ui.label(RichText::new(detail).size(11.5).color(theme::dim()));
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(egui::Label::new(RichText::new(&check.title).size(13.0).color(if check.ok { theme::TEXT } else { theme::BAD_TEXT })).wrap());
+                    if !check.detail.is_empty() {
+                        small(ui, &check.detail);
                     }
                 });
             });
-        };
-        let c = &self.checks;
-        let game = if c.game_running { "Emergency 4 läuft noch, bitte schließen" } else { "Emergency 4 ist geschlossen" };
-        check(ui, !c.game_running, game.into(), None);
-        if c.configs > 0 {
-            let host = host_of(&mods::server()).to_string();
-            if c.foreign_configs.is_empty() {
-                check(ui, true, format!("Leitstellen-Config zeigt auf {host}"), Some(format!("4_LST, {} {}", c.configs, if c.configs == 1 { "Datei" } else { "Dateien" })));
-            } else {
-                check(ui, false, format!("Leitstellen-Config zeigt nicht auf {host}"), Some(c.foreign_configs.iter().map(|n| format!("4_LST/{n}")).collect::<Vec<_>>().join(", ")));
-            }
         }
-        if let Some((file, release)) = &c.name {
-            if release.to_lowercase().contains("wip") {
-                check(ui, false, format!("Name im Spiel enthält noch WIP: „{release}“"), Some("Der Hub nimmt nur ein freistehendes WIP heraus, bitte e4mod.info anpassen.".into()));
-            } else {
-                let detail = (file != release).then(|| format!("In e4mod.info steht „{file}“. Das WIP nimmt der Hub beim Hochladen heraus."));
-                check(ui, true, format!("Name im Spiel wird „{release}“"), detail);
-            }
-        } else {
-            check(ui, false, format!("In {} fehlt e4mod.info oder sie lässt sich nicht lesen.", self.folder), None);
-        }
-        if c.dev_flag {
-            check(ui, self.dev_flag_ok, "Entwickler-Schalter ist an: ORGL_DEV = true".into(), Some(DEV_FLAG_FILE.into()));
+        if self.checks.dev_flag {
             ui.checkbox(&mut self.dev_flag_ok, "Absichtlich so veröffentlichen");
         }
-        if !self.target_ok() {
-            check(ui, false, "Der Zielordner muss ein gültiger Ordnername sein und darf nicht die Basis sein.".into(), None);
-        }
-        if self.folder == self.base_folder {
-            check(ui, false, "Mod-Ordner und Basis sind derselbe Ordner.".into(), None);
-        } else if !c.base_ok {
-            check(ui, false, format!("Die Basis {} fehlt oder ist leer.", self.base_folder), None);
-        }
-
-        let computing = Arc::strong_count(&self.delta) > 1;
-        match self.delta.lock().unwrap().as_ref() {
-            None if computing => {
-                let (i, n) = *self.counting.lock().unwrap();
-                ui.add(theme::progress(if n > 0 { i as f32 / n as f32 } else { 0.0 }, format!("Vergleiche mit {}, {i} von {n} Dateien", self.base_folder)));
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
+        ui.separator();
+        match &self.delta {
+            Some(Ok(d)) => {
+                let numbers = [(d.changed, "geändert"), (d.added, "neu"), (d.removed, "entfallen")];
+                ui.columns(3, |cols| {
+                    for (ui, (count, label)) in cols.iter_mut().zip(numbers) {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(RichText::new(count.to_string()).size(18.0).family(theme::semibold()).color(theme::STRONG));
+                        small(ui, label);
+                    }
+                });
+                small(ui, &format!("Dateien gegenüber {}", self.base_folder));
             }
             Some(Err(e)) => {
-                ui.label(RichText::new(e).color(theme::BAD_TEXT));
+                ui.add(egui::Label::new(RichText::new(e).color(theme::BAD_TEXT)).wrap());
             }
-            _ => {}
+            None if Arc::strong_count(&self.comparing) > 1 => {
+                let (i, n) = *self.counting.lock().unwrap();
+                ui.add(theme::progress(if n > 0 { i as f32 / n as f32 } else { 0.0 }, format!("Vergleiche mit {}", self.base_folder)));
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
+            }
+            None => small(ui, "Kein Vergleich möglich."),
         }
-        let has_delta = matches!(self.delta.lock().unwrap().as_ref(), Some(Ok(_)));
-        let named = self.checks.name.as_ref().is_some_and(|(_, release)| !release.to_lowercase().contains("wip"));
-        let checks_ok = !self.checks.game_running
-            && named
-            && self.checks.base_ok
-            && self.folder != self.base_folder
-            && self.checks.foreign_configs.is_empty()
-            && (!self.checks.dev_flag || self.dev_flag_ok)
-            && self.target_ok()
-            && !self.mod_id.trim().is_empty()
-            && !self.base_label.trim().is_empty();
-        let ready = has_delta && checks_ok && matches!(self.server.lock().unwrap().as_ref(), Some(Ok(_)));
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!computing, egui::Button::new(with_icon(icon::REFRESH, "Erneut prüfen"))).clicked() {
-                self.refresh();
-            }
-            let hover = "Erst muss die Prüfung durch sein, die AUBMP-Version gesetzt und die Anmeldung als Betreiber geklappt haben.";
-            let next = egui::Button::new(RichText::new("Weiter").color(theme::ON_PRIMARY)).fill(theme::PRIMARY);
-            if ui.add_enabled(ready, next).on_disabled_hover_text(hover).clicked() {
-                self.step = Step::Version;
-            }
-        });
     }
 
-    // ------------------------------------------------------------- step 2
-
-    fn version_page(&mut self, ui: &mut egui::Ui) {
-        let releases = self.releases();
-        let mod_id = self.mod_id.trim().to_string();
-        let mine: Vec<Published> = published(&releases).into_iter().filter(|p| p.mod_id == mod_id).collect();
-        let all = mod_versions(&releases, &mod_id);
-        if !self.suggested {
-            self.suggested = true;
-            if self.version.trim().is_empty() {
-                // Drafts and withdrawn versions count: the server takes a number once.
-                self.version = next_version(all.iter().map(|(v, _)| v.as_str())).unwrap_or_default();
+    fn version_card(&mut self, ui: &mut Ui) {
+        let id = self.mod_id.trim().to_string();
+        let options: Vec<(String, String)> = self.channels().into_iter().map(|(name, public)| {
+            let label = mods::channel_label(&name);
+            let label = if public { label.to_string() } else { with_icon(icon::LOCK, label) };
+            (name, label)
+        }).collect();
+        ui.horizontal(|ui| {
+            let field = egui::TextEdit::singleline(&mut self.version).hint_text("0.4.2").font(egui::FontId::proportional(18.0)).margin(Margin::symmetric(10, 6));
+            ui.add(field.desired_width(86.0)).on_hover_text("Versionsnummer");
+            segments(ui, &mut self.channel, &options);
+        });
+        let who = if self.public() { "Öffentlich, jeder Hub bietet die Version an." } else { "Privat, nur für Tester mit Code oder Rolle." };
+        small(ui, who);
+        let date = |at: &str| at.get(..10).map(|d| format!("{}.{}.", &d[8..10], &d[5..7])).unwrap_or_default();
+        let last: Vec<String> =
+            published(self.releases()).iter().filter(|p| p.mod_id == id).take(3).map(|p| format!("{} {} ({})", p.version, mods::channel_label(&p.channel), date(&p.at))).collect();
+        small(ui, &if last.is_empty() { "Noch keine Version veröffentlicht.".to_string() } else { format!("Zuletzt: {}", last.join(", ")) });
+        let version = self.version.trim();
+        let note = |ui: &mut Ui, text: String, color| ui.add(egui::Label::new(RichText::new(text).size(12.5).color(color)).wrap());
+        match self.taken().as_deref() {
+            Some("draft") => {
+                note(ui, format!("Ein Entwurf {version} liegt schon auf dem Server. Hochladen ersetzt ihn."), theme::WARN_TEXT);
+            }
+            Some(_) => {
+                note(ui, format!("Version {version} gibt es schon."), theme::BAD_TEXT);
+            }
+            None => {
+                let named = self.checks.name.as_ref().and_then(|(_, release)| name_version(release));
+                if let Some(named) = named.filter(|named| *named != version && !version.is_empty()) {
+                    note(ui, format!("Im Spiel steht V{named}, so heißt es in e4mod.info."), theme::WARN_TEXT);
+                }
             }
         }
-        let taken = all.iter().filter(|(v, _)| v == self.version.trim()).map(|(_, s)| s.as_str()).collect::<Vec<_>>();
-        let blocked = taken.iter().any(|s| *s != "draft");
-        let channels = server_channels(&releases, &mod_id);
-        if !channels.is_empty() && !channels.iter().any(|(name, _)| *name == self.channel) {
-            // A private channel when the saved one is gone, so a mix-up doesn't go out to everyone.
-            self.channel = channels.iter().find(|(_, public)| !public).unwrap_or(&channels[0]).0.clone();
-        }
-        ui.label(RichText::new(format!("{} {}", self.mod_name(), self.version.trim())).size(17.0).color(theme::STRONG));
-        if let Some(Ok(d)) = self.delta.lock().unwrap().as_ref() {
-            let text = format!("{} Dateien, davon {} neu oder geändert, {:.1} MB zum Hochladen.", d.files.len(), d.upload.len(), d.upload_bytes() as f64 / 1048576.0);
-            ui.label(RichText::new(text).color(theme::dim()));
-        }
-        egui::Grid::new("version").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
-            ui.label("Kanal");
-            ui.vertical(|ui| {
-                if channels.is_empty() {
-                    ui.add(egui::TextEdit::singleline(&mut self.channel).hint_text("z. B. Test").desired_width(160.0));
-                    ui.label(RichText::new("Den ersten Kanal legt das Hochladen privat an.").size(11.5).color(theme::dim()));
+    }
+
+    fn notes_card(&mut self, ui: &mut Ui, images: &mut crate::Images, bottom: f32) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Änderungen").size(14.5).family(theme::semibold()).color(theme::STRONG));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                segments(ui, &mut self.preview, &[(true, "Vorschau".to_string()), (false, "Schreiben".to_string())]);
+            });
+        });
+        let hint = "# Abschnitt, - Punkt, **fett**, ![Text](https://Bildadresse)";
+        let height = (bottom - ui.cursor().top() - 44.0).max(150.0);
+        egui::Frame::new().fill(theme::field()).stroke(Stroke::new(1.0, theme::border())).corner_radius(6).inner_margin(10).show(ui, |ui| {
+            let height = height - 22.0;
+            egui::ScrollArea::vertical().id_salt(("notes", self.preview)).max_height(height).auto_shrink(false).show(ui, |ui| {
+                if self.preview {
+                    crate::notes_view(ui, images, &self.notes);
                 } else {
-                    ui.horizontal(|ui| {
-                        for (name, public) in &channels {
-                            let text = format!("{name} {}", if *public { "öffentlich" } else { "privat" });
-                            ui.selectable_value(&mut self.channel, name.clone(), text);
+                    let field = egui::TextEdit::multiline(&mut self.notes).hint_text("Was ist neu? Spieler lesen das im Hub und auf Discord.");
+                    ui.add(field.frame(egui::Frame::NONE).desired_width(f32::INFINITY).min_size(vec2(0.0, height)));
+                }
+            });
+        });
+        small(ui, hint);
+    }
+
+    /// What happens next, always in the same place: the button, its progress, its result.
+    fn strip(&mut self, ui: &mut Ui) {
+        egui::Frame::new().fill(theme::card()).stroke(Stroke::new(1.0, theme::border())).corner_radius(8).inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
+            ui.set_height(66.0);
+            if self.busy() {
+                let s = self.status.lock().unwrap();
+                let (text, done, total) = if self.busy {
+                    (s.text.clone(), s.done, s.total)
+                } else {
+                    let (i, n) = *self.counting.lock().unwrap();
+                    ("Prüfe den Ordner noch einmal".to_string(), i as u64, n as u64)
+                };
+                ui.centered_and_justified(|ui| ui.add(theme::progress(if total > 0 { done as f32 / total as f32 } else { 0.0 }, text)));
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+            let done = matches!(self.result, Some(Ok(_)));
+            let blocked = self.blocked();
+            let (glyph, color, title, detail) = match (&self.result, &blocked) {
+                (Some(Ok(text)), _) => (icon::GOOD, theme::GOOD_TEXT, text.clone(), String::new()),
+                (Some(Err(e)), _) => (icon::BAD, theme::BAD_TEXT, e.clone(), "Ein neuer Versuch macht dort weiter, wo es aufgehört hat.".into()),
+                (None, Some(why)) => (icon::WARN, theme::WARN_TEXT, why.clone(), String::new()),
+                (None, None) => (icon::PACKAGE, theme::bright(), format!("{} {} in {}", self.mod_name(), self.version.trim(), mods::channel_label(&self.channel)), self.size()),
+            };
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if done {
+                    if ui.add(egui::Button::new("Nächste Version").min_size(vec2(0.0, 36.0))).clicked() {
+                        self.next();
+                    }
+                    if ui.add(egui::Button::new(with_icon(icon::OPEN, "Zentrale")).min_size(vec2(0.0, 36.0))).clicked() {
+                        crate::shell_open(&zentrale_url(&mods::server()));
+                    }
+                } else {
+                    let label = if self.draft { "Entwurf hochladen" } else { "Veröffentlichen" };
+                    let go = egui::Button::new(RichText::new(with_icon(icon::UPLOAD, label)).size(14.5).color(theme::ON_PRIMARY)).fill(theme::PRIMARY);
+                    if ui.add_enabled(blocked.is_none(), go.corner_radius(6).min_size(vec2(180.0, 40.0))).on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
+                        if self.draft {
+                            self.start();
+                        } else {
+                            self.confirm = true;
+                        }
+                    }
+                    ui.checkbox(&mut self.draft, "Nur als Entwurf").on_hover_text("Niemand sieht ihn. Freigeben, ändern oder löschen geht in der Zentrale.");
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(RichText::new(glyph).size(20.0).color(color));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.spacing_mut().interact_size.y = 16.0;
+                        ui.add_space(if detail.is_empty() { 23.0 } else { 14.0 });
+                        let strong = self.result.is_none() && color == theme::bright();
+                        let title_text = RichText::new(&title).size(13.5).family(theme::semibold()).color(if strong { theme::STRONG } else { color });
+                        ui.add(egui::Label::new(title_text).truncate()).on_hover_text(&title);
+                        if !detail.is_empty() {
+                            ui.add(egui::Label::new(RichText::new(&detail).size(11.5).color(theme::dim())).truncate());
                         }
                     });
-                    ui.label(RichText::new("Kanäle legst du in der Zentrale an.").size(11.5).color(theme::dim()));
-                }
-            });
-            ui.end_row();
-            ui.label("Version");
-            ui.vertical(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.version).hint_text("z. B. 0.4.2").desired_width(120.0));
-                let date = |at: &str| at.get(..10).map(|d| format!("{}.{}.", &d[8..10], &d[5..7])).unwrap_or_default();
-                let shown: Vec<String> = mine.iter().take(3).map(|p| format!("{} {}, {}", p.version, p.channel, date(&p.at))).collect();
-                let mut text = if shown.is_empty() { "Noch keine Version veröffentlicht.".to_string() } else { format!("Zuletzt: {}", shown.join(" · ")) };
-                if let Some(v) = self.checks.name.as_ref().and_then(|(_, release)| name_version(release)) {
-                    text += &format!(" In e4mod.info steht V{v}.");
-                }
-                ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::dim())).wrap());
-                if blocked {
-                    ui.label(RichText::new(format!("Version {} gibt es schon.", self.version.trim())).color(theme::BAD_TEXT));
-                } else if !taken.is_empty() {
-                    let text = format!("Ein Entwurf {} liegt schon auf dem Server, Hochladen ersetzt ihn.", self.version.trim());
-                    ui.label(RichText::new(text).color(theme::WARN_TEXT));
-                }
-            });
-            ui.end_row();
-            ui.label("Hinweise");
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.preview, false, "Schreiben");
-                    ui.selectable_value(&mut self.preview, true, "Vorschau");
                 });
-                if self.preview {
-                    egui::Frame::new().fill(theme::field()).inner_margin(8).corner_radius(4).show(ui, |ui| {
-                        ui.set_min_size(vec2(360.0, 150.0));
-                        crate::notes_view(ui, &mut self.images, &self.notes);
-                    });
-                } else {
-                    ui.add(egui::TextEdit::multiline(&mut self.notes).desired_rows(8).desired_width(360.0));
-                }
-                ui.label(RichText::new("# Abschnitt, - Punkt, **fett**, ![Text](https://Bildadresse). Später in der Zentrale änderbar.").size(11.0).color(theme::hint()));
-            });
-            ui.end_row();
-        });
-        let ready = !self.version.trim().is_empty() && !self.channel.trim().is_empty() && !blocked;
-        ui.horizontal(|ui| {
-            if ui.button("Zurück").clicked() {
-                self.step = Step::Check;
-            }
-            let next = egui::Button::new(RichText::new("Weiter").color(theme::ON_PRIMARY)).fill(theme::PRIMARY);
-            if ui.add_enabled(ready, next).on_disabled_hover_text("Kanal und Version angeben.").clicked() {
-                self.step = Step::Upload;
-            }
-        });
-    }
-
-    // ------------------------------------------------------------- step 3
-
-    fn upload_page(&mut self, ui: &mut egui::Ui) {
-        let channel = self.channel.trim().to_string();
-        let version = self.version.trim().to_string();
-        ui.label(RichText::new(format!("{} {version} in {channel}", self.mod_name())).size(17.0).color(theme::STRONG));
-        let (count, mb) = match self.delta.lock().unwrap().as_ref() {
-            Some(Ok(d)) => (d.upload.len(), d.upload_bytes() as f64 / 1048576.0),
-            _ => (0, 0.0),
-        };
-        let blocks = notes::parse(&self.notes);
-        let sections = blocks.iter().filter(|b| matches!(b, notes::Block::Heading(_))).count();
-        let points = blocks.iter().filter(|b| matches!(b, notes::Block::Point(_))).count();
-        egui::Grid::new("summary").num_columns(2).spacing(vec2(14.0, 6.0)).show(ui, |ui| {
-            ui.label(RichText::new("Hochzuladen").color(theme::dim()));
-            ui.label(format!("{count} Dateien, {mb:.1} MB"));
-            ui.end_row();
-            ui.label(RichText::new("Bei Spielern").color(theme::dim()));
-            ui.label(format!("Mods\\{}, braucht {} {}", self.target.trim(), self.base_folder, self.base_label.trim()));
-            ui.end_row();
-            ui.label(RichText::new("Hinweise").color(theme::dim()));
-            ui.label(if blocks.is_empty() { "keine".to_string() } else { format!("{sections} Abschnitte, {points} Punkte") });
-            ui.end_row();
-        });
-        let public = server_channels(&self.releases(), self.mod_id.trim()).iter().any(|(name, public)| *name == channel && *public);
-        let who = if public { format!("Jeder Hub sieht {version} sofort.") } else { format!("Tester mit Code oder Tester-Rolle sehen {version} sofort.") };
-        ui.add_enabled_ui(!self.busy, |ui| {
-            for (draft, title, detail) in [
-                (false, "Gleich veröffentlichen", who.as_str()),
-                (true, "Nur als Entwurf hochladen", "Niemand sieht ihn. Freigeben, Hinweise ändern oder löschen geht in der Zentrale."),
-            ] {
-                ui.radio_value(&mut self.draft, draft, title);
-                ui.indent(title, |ui| ui.label(RichText::new(detail).size(11.5).color(theme::dim())));
-            }
-        });
-        let s = self.status.lock().unwrap();
-        if self.busy && s.result.is_none() {
-            let share = if s.total > 0 { s.done as f32 / s.total as f32 } else { 0.0 };
-            ui.add(theme::progress(share, s.text.as_str()));
-            ui.ctx().request_repaint_after(Duration::from_millis(200));
-        }
-        let failed = match &s.result {
-            Some(Err(e)) => Some(e.clone()),
-            _ => None,
-        };
-        let finished = self.busy && s.result.is_some();
-        let ok = matches!(s.result, Some(Ok(_)));
-        drop(s);
-        if let Some(e) = failed {
-            ui.label(RichText::new(format!("{e} Ein neuer Versuch macht dort weiter, wo es aufgehört hat.")).color(theme::BAD_TEXT));
-        }
-        if finished {
-            self.busy = false;
-            if ok {
-                self.step = Step::Done;
-            }
-        }
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!self.busy, egui::Button::new("Zurück")).clicked() {
-                self.step = Step::Version;
-            }
-            let go = egui::Button::new(RichText::new(with_icon(icon::DOWNLOAD, "Hochladen")).color(theme::ON_PRIMARY)).fill(theme::PRIMARY);
-            if ui.add_enabled(!self.busy, go).clicked() {
-                self.publish();
-            }
-        });
-    }
-
-    fn done_page(&mut self, ui: &mut egui::Ui) {
-        if let Some(Ok(text)) = &self.status.lock().unwrap().result {
-            ui.label(RichText::new(text).size(15.0).color(theme::GOOD_TEXT));
-        }
-        if let Some((file, release)) = &self.checks.name
-            && file != release
-        {
-            ui.label(RichText::new(format!("Dein Ordner {} ist unverändert, das WIP bleibt drin.", self.folder)).color(theme::dim()));
-        }
-        ui.horizontal(|ui| {
-            if ui.button(with_icon(icon::OPEN, "In der Zentrale öffnen")).clicked() {
-                crate::shell_open(&zentrale_url(&mods::server()));
-            }
-            if ui.button("Nächste Version").clicked() {
-                self.step = Step::Check;
-                self.version.clear();
-                self.notes.clear();
-                self.draft = false;
-                *self.status.lock().unwrap() = Status::default();
-                self.refresh();
-                self.load_server();
-            }
-        });
-    }
-}
-
-impl eframe::App for PublishApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::bg()).inner_margin(16)).show(ui, |ui| {
-            // Long release notes push the buttons below the window edge.
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
-                self.steps(ui);
-                match self.step {
-                    Step::Check => self.check_page(ui),
-                    Step::Version => self.version_page(ui),
-                    Step::Upload => self.upload_page(ui),
-                    Step::Done => self.done_page(ui),
-                }
             });
         });
     }
+
+    fn size(&self) -> String {
+        match &self.delta {
+            Some(Ok(d)) => {
+                let mb = format!("{:.1}", d.upload_bytes() as f64 / 1048576.0).replace('.', ",");
+                format!("{} eigene Dateien, höchstens {mb} MB", d.upload.len())
+            }
+            _ => String::new(),
+        }
+    }
+
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        if !self.confirm {
+            return;
+        }
+        let (mut yes, mut no) = (false, false);
+        let frame = egui::Frame::new().fill(theme::card()).stroke(Stroke::new(1.0, theme::border())).corner_radius(8).inner_margin(20);
+        let modal = egui::Modal::new(egui::Id::unique("publish_ask")).frame(frame).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+            let title = format!("{} {} veröffentlichen?", self.mod_name(), self.version.trim());
+            ui.label(RichText::new(title).size(17.0).family(theme::semibold()).color(theme::STRONG));
+            let who = if self.public() { "ist öffentlich, jeder Hub bietet die Version sofort an" } else { "ist privat, Tester mit Code oder Rolle bekommen sie sofort" };
+            ui.add(egui::Label::new(RichText::new(format!("Der Kanal {} {who}.", mods::channel_label(&self.channel))).size(13.5)).wrap());
+            small(ui, &self.size());
+            if self.notes.trim().is_empty() {
+                ui.label(RichText::new("Die Änderungen sind noch leer.").size(13.0).color(theme::WARN_TEXT));
+            }
+            ui.add_space(4.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = RichText::new("Veröffentlichen").size(14.0).color(theme::ON_PRIMARY);
+                yes = ui.add(egui::Button::new(label).fill(theme::PRIMARY).min_size(vec2(170.0, 34.0))).clicked();
+                no = ui.add(egui::Button::new("Abbrechen").min_size(vec2(100.0, 34.0))).clicked();
+            });
+        });
+        if yes || no || modal.should_close() {
+            self.confirm = false;
+        }
+        if yes {
+            self.start();
+        }
+    }
 }
 
-pub fn run() -> eframe::Result {
-    let viewport = egui::ViewportBuilder::default().with_title("EM4 Dispatch Hub: Veröffentlichen").with_inner_size([600.0, 680.0]);
-    eframe::run_native(
-        "AUBLst Publish",
-        eframe::NativeOptions { viewport, ..Default::default() },
-        Box::new(|cc| {
-            cc.egui_ctx.set_theme(egui::Theme::Dark);
-            cc.egui_ctx.set_visuals_of(egui::Theme::Dark, theme::visuals());
-            cc.egui_ctx.set_fonts(theme::fonts());
-            Ok(Box::new(PublishApp::new(&cc.egui_ctx)))
-        }),
-    )
+fn small(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::dim())).wrap());
+}
+
+/// Choices side by side, one of them on.
+fn segments<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T, String)]) {
+    egui::Frame::new().fill(theme::field()).stroke(Stroke::new(1.0, theme::border())).corner_radius(7).inner_margin(3).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (option, label) in options {
+            let on = value == option;
+            let text = RichText::new(label).size(12.5).color(if on { theme::STRONG } else { theme::dim() });
+            let button = egui::Button::new(text).fill(if on { theme::button() } else { egui::Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(5);
+            let button = ui.add(button);
+            button.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label));
+            if button.clicked() {
+                *value = option.clone();
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1125,6 +1147,64 @@ mod tests {
         assert_eq!(next_version(sub.into_iter()).as_deref(), Some("0.1.11"), "by number, not by date or text");
         assert_eq!(next_version(["1.0-beta", "0.4"].into_iter()).as_deref(), Some("0.5"));
         assert_eq!(next_version(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn the_suggestion_follows_the_name_until_that_version_is_out() {
+        let all: Vec<(String, String)> = [("0.5.7", "published"), ("0.5.8", "draft")].map(|(v, s)| (v.into(), s.into())).into();
+        assert_eq!(suggested_version(Some("0.5.8"), &all), "0.5.8", "a draft can be replaced");
+        assert_eq!(suggested_version(Some("0.6"), &all), "0.6");
+        assert_eq!(suggested_version(Some("0.5.7"), &all), "0.5.9", "the working copy still carries the last release");
+        assert_eq!(suggested_version(None, &[]), "");
+    }
+
+    #[test]
+    fn a_new_mod_gets_the_usual_channels_and_starts_private() {
+        let mut page = Page::new(false);
+        page.access = Some(Ok(Access { auth: Auth::Login("x".into()), releases: json!({ "channels": [
+            { "mod_id": "Sub", "name": "Stabil", "public": true, "versions": [] },
+        ]}) }));
+        (page.mod_id, page.channel) = ("Neu".into(), "Weg".into());
+        page.suggest();
+        assert!(!page.public());
+        let labels: Vec<_> = page.channels().iter().map(|(name, _)| mods::channel_label(name).to_string()).collect();
+        assert_eq!(labels, ["Stable", "Beta"]);
+        page.mod_id = "Sub".into();
+        page.channel = "Testing".into();
+        page.suggest();
+        assert_eq!(page.channel, "Stabil", "the only channel the mod has");
+        assert!(page.public());
+    }
+
+    #[test]
+    fn nothing_goes_out_before_every_check_is_fine() {
+        let releases = json!({ "channels": [{ "mod_id": "Sub", "name": "Stabil", "public": true, "versions": [
+            { "version": "1.0", "status": "published" }, { "version": "1.1", "status": "draft" },
+        ]}]});
+        let mut page = Page::new(false);
+        page.checks = Checks { name: Some(("Sub V1.1 WIP".into(), "Sub V1.1".into())), base_ok: true, ..Default::default() };
+        (page.folder, page.target, page.base_folder, page.base_label) = ("Sub WIP".into(), "Sub".into(), "AUBMP".into(), "1.1".into());
+        (page.mod_id, page.channel, page.version, page.delta) = ("Sub".into(), "Stabil".into(), "1.1".into(), Some(Ok(Delta::default())));
+        assert!(page.blocked().is_some(), "no rights");
+        page.access = Some(Ok(Access { auth: Auth::Login("x".into()), releases }));
+        assert_eq!(page.blocked(), None);
+        assert!(page.public());
+
+        page.version = "1.0".into();
+        assert_eq!(page.blocked().as_deref(), Some("Version 1.0 gibt es schon"));
+        page.version = "1.1".into();
+        page.checks.game_running = true;
+        assert!(page.blocked().is_some_and(|w| w.contains("Emergency 4")));
+        page.checks.game_running = false;
+        page.checks.dev_flag = true;
+        assert!(page.blocked().is_some());
+        page.dev_flag_ok = true;
+        assert_eq!(page.blocked(), None, "on purpose");
+        page.target = "AUBMP".into();
+        assert!(page.blocked().is_some(), "would overwrite the base");
+        page.target = "Sub".into();
+        page.delta = None;
+        assert!(page.blocked().is_some(), "still comparing");
     }
 
     #[test]

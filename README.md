@@ -23,7 +23,7 @@ Beim ersten Start sucht der Adapter den Spielordner selbst: zuerst in den Ordner
 
 Links stehen die Seiten: Leitstelle, eine Seite je Submod, Zugänge, Neuigkeiten und Spiel.
 
-- **Leitstelle:** optional eine PIN eintragen und "Code anfordern" drücken, ab dann läuft die Verbindung. Ein Klick auf den Code kopiert ihn, der Link lässt sich kopieren oder direkt im Browser öffnen. Darunter steht der Weg der Daten vom Server über Spiel und Mod bis zu den Befehlen, samt dem nächsten Schritt. Das Log zeigt die Meldungen des Hubs, nur die Probleme oder die rohen Zeilen aus der `logfile.txt` des Spiels.
+- **Leitstelle:** optional eine PIN eintragen und "Code anfordern" drücken, ab dann läuft die Verbindung. "Leitstelle öffnen" geht auch ohne eigenen Code, dann fragt sie nach dem vom Host. Sie erscheint in einem eigenen Fenster des Hubs, das sich Größe und Platz merkt; weitere Ansichten und der Alarmmonitor bekommen je ein eigenes. "Im Browser" gibt es weiterhin, ohne WebView2 öffnet sich immer der Browser. Ein Klick auf den Code kopiert ihn, der Link lässt sich ebenfalls kopieren. Darunter steht der Weg der Daten vom Server über Spiel und Mod bis zu den Befehlen, samt dem nächsten Schritt. Das Log zeigt die Meldungen des Hubs, nur die Probleme oder die rohen Zeilen aus der `logfile.txt` des Spiels.
 - **Submod:** Beschreibung, installieren, aktualisieren, reparieren, spielen, Kanal wählen und die Änderungen aller Versionen.
 - **Zugänge:** private Kanäle per Code oder Discord freischalten.
 - **Neuigkeiten:** was sich in den Submods und im Hub geändert hat, nach Monaten und filterbar.
@@ -69,7 +69,7 @@ cargo test
 cargo run
 ```
 
-`src/adapter.rs` enthält Logdatei, Sync-Datei und die Abfragen an den Server, `src/main.rs` das Fenster (egui), `src/dispatch.rs` die Seite Leitstelle, `src/submod.rs` alles aus dem Katalog und `src/switch.rs` den Wechsel der Mod. Bilder und Logo von Elbstadt liegen in `assets/elbstadt` und lassen sich dort austauschen. Ein Tag `v*` baut die Exe und hängt sie an ein Release, mit SHA-256 in den Release-Notes. Was sich geändert hat, steht vorher unter der Versionsnummer in `CHANGELOG.md`, auf Deutsch und für Spieler geschrieben. Hub, GitHub und Discord zeigen diesen Abschnitt; fehlt er, bricht der Build ab. Ist das Secret `VT_API_KEY` gesetzt (API-Schlüssel eines VirusTotal-Kontos), lädt der Workflow die Exe vorher zu VirusTotal hoch und verlinkt das Ergebnis.
+`src/adapter.rs` enthält Logdatei, Sync-Datei und die Abfragen an den Server, `src/main.rs` das Fenster (egui), `src/dispatch.rs` die Seite Leitstelle, `src/submod.rs` alles aus dem Katalog, `src/switch.rs` den Wechsel der Mod, `src/web.rs` die Fenster für Leitstelle und Handbuch (`--window <Adresse>`) und `src/publish.rs` die Seite Veröffentlichen. Die sehen nur Discord-Konten mit Betreiberrechten; `--publish` öffnet sie auch ohne, dann geht es mit dem Betreiberschlüssel. Bilder und Logo von Elbstadt liegen in `assets/elbstadt` und lassen sich dort austauschen. Ein Tag `v*` baut die Exe und hängt sie an ein Release, mit SHA-256 in den Release-Notes. Was sich geändert hat, steht vorher unter der Versionsnummer in `CHANGELOG.md`, auf Deutsch und für Spieler geschrieben. Hub, GitHub und Discord zeigen diesen Abschnitt; fehlt er, bricht der Build ab. Ist das Secret `VT_API_KEY` gesetzt (API-Schlüssel eines VirusTotal-Kontos), lädt der Workflow die Exe vorher zu VirusTotal hoch und verlinkt das Ergebnis.
 
 Zum Bauen braucht es `rc.exe` aus dem Windows SDK, das der Exe ihr Symbol gibt (`assets/logo.ico`, Vorlage `assets/logo.svg`).
 

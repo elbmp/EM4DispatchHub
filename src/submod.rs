@@ -34,7 +34,7 @@ impl News {
 /// What the channel has instead of the installed version; after a switch from Test to
 /// Stabil that can be an older one.
 fn offer(channel: &Channel, installed: &mods::Installed) -> String {
-    let what = if update::newer(&channel.version, &installed.version) { "Update" } else { &channel.name };
+    let what = if update::newer(&channel.version, &installed.version) { "Update" } else { mods::channel_label(&channel.name) };
     format!("{what} {}", channel.version)
 }
 
@@ -139,7 +139,7 @@ impl AdapterApp {
                 self.pick_channel(id, channel);
             }
             if !opened.is_empty() {
-                let names: Vec<String> = opened.iter().map(|(_, channel, name)| format!("{name}, {channel}")).collect();
+                let names: Vec<String> = opened.iter().map(|(_, channel, name)| format!("{name}, {}", mods::channel_label(channel))).collect();
                 self.code_note = Some((true, format!("Freigeschaltet: {}", names.join("; "))));
             } else if self.code_note.is_none() {
                 self.code_note = Some((true, "Den Kanal zu diesem Code hattest du schon.".into()));
@@ -414,7 +414,7 @@ impl AdapterApp {
             for c in submod.channels.iter().rev() {
                 let on = c.name == channel.name;
                 let color = if on { theme::ON_PRIMARY } else { theme::TEXT };
-                let button = egui::Button::new(RichText::new(&c.name).size(12.5).color(color))
+                let button = egui::Button::new(RichText::new(mods::channel_label(&c.name)).size(12.5).color(color))
                     .fill(if on { theme::PRIMARY } else { Color32::TRANSPARENT })
                     .stroke(Stroke::NONE)
                     .corner_radius(4);
@@ -463,7 +463,8 @@ impl AdapterApp {
                 "Handbuch" => icon::BOOK,
                 _ => icon::OPEN,
             };
-            if ui.add(quiet(with_icon(glyph, label))).on_hover_text(url).clicked() && !shell_open(url) {
+            let open = if label == "Handbuch" { web::open } else { shell_open };
+            if ui.add(quiet(with_icon(glyph, label))).on_hover_text(url).clicked() && !open(url) {
                 self.fail("Der Browser lässt sich nicht öffnen".into());
             }
         }
@@ -559,7 +560,7 @@ impl AdapterApp {
                 };
                 add(&german_date(&release.published_at).unwrap_or_default(), theme::dim());
                 if !release.from.is_empty() {
-                    add(&release.from, theme::dim());
+                    add(mods::channel_label(&release.from), theme::dim());
                 }
                 if let Some((text, color)) = mark(&release.version, self.installed(submod).map(|i| i.version.as_str())) {
                     pill(painter, rect.right_center(), egui::Align2::RIGHT_CENTER, text, color);
@@ -817,7 +818,7 @@ impl AdapterApp {
 
 fn news_date(release: &Release) -> String {
     let date = german_date(&release.published_at).unwrap_or_default();
-    if release.from.is_empty() { date } else { format!("{date}, {}", release.from) }
+    if release.from.is_empty() { date } else { format!("{date}, {}", mods::channel_label(&release.from)) }
 }
 
 /// Icon and colour of a section in the notes, by the words Elbstadt and the hub use.
@@ -962,7 +963,7 @@ mod tests {
         let list = catalog(json!([entry("Y", "", "Y", &[("Stabil", "0.5.7", "2026-12-21")])]));
         let installed = |version: &str| mods::Installed { version: version.into(), ..Default::default() };
         assert_eq!(offer(&list[0].channels[0], &installed("0.5.6")), "Update 0.5.7");
-        assert_eq!(offer(&list[0].channels[0], &installed("0.5.8")), "Stabil 0.5.7");
+        assert_eq!(offer(&list[0].channels[0], &installed("0.5.8")), "Stable 0.5.7");
     }
 
     #[test]

@@ -86,6 +86,7 @@ fn download(exe: &Path, shared: &Mutex<Shared>) -> Result<Option<Ready>, String>
 /// The previous exe stays locked until its process ends, which may take a moment
 /// after it started this one.
 fn remove_old(exe: &Path) -> bool {
+    let _ = fs::remove_file(exe.with_extension("older"));
     let old = exe.with_extension("old");
     for _ in 0..20 {
         match fs::remove_file(&old) {
@@ -139,7 +140,14 @@ fn changelog(body: &str) -> String {
 /// Windows lets a running exe be renamed but not overwritten, so it moves aside first.
 fn swap(exe: &Path, new: &Path) -> io::Result<()> {
     let old = exe.with_extension("old");
-    let _ = fs::remove_file(&old);
+    let older = exe.with_extension("older");
+    let _ = fs::remove_file(&older);
+    // A dispatch window left open since the last update still runs from it. It can't be
+    // deleted then, but renamed.
+    // shortcut: room for one such leftover, count up once windows outlive two updates.
+    if fs::remove_file(&old).is_err() && old.exists() {
+        fs::rename(&old, &older)?;
+    }
     fs::rename(exe, &old)?;
     fs::rename(new, exe).inspect_err(|_| {
         let _ = fs::rename(&old, exe);
@@ -211,6 +219,29 @@ mod tests {
         assert_eq!(section(text, "2.1.0").unwrap(), "### Neu\n- A");
         assert_eq!(section(text, "2.0.0").unwrap(), "- B");
         assert_eq!(section(text, "2.1"), None);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn an_exe_still_running_from_the_last_update_does_not_stop_the_next() {
+        let dir = std::env::temp_dir().join("aublst-adapter-running-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (exe, new) = (dir.join("Hub.exe"), dir.join("Hub.new"));
+        fs::copy(r"C:\Windows\System32\PING.EXE", &exe).unwrap();
+        let mut window = std::process::Command::new(&exe).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        fs::write(&new, "1").unwrap();
+        let first = swap(&exe, &new);
+        let locked = fs::remove_file(exe.with_extension("old")).is_err();
+        fs::write(&new, "2").unwrap();
+        let second = swap(&exe, &new);
+        let _ = window.kill();
+        let _ = window.wait();
+        assert!(first.is_ok() && locked, "the window must hold its exe for this test to mean anything");
+        second.unwrap();
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "2");
+        assert!(remove_old(&exe));
+        assert!(!exe.with_extension("older").exists());
     }
 
     #[test]
