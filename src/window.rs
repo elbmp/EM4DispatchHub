@@ -74,6 +74,24 @@ pub fn buttons(ui: &mut Ui, bar: egui::Rect) -> egui::Rect {
     rest
 }
 
+const DISPATCH: *const u16 = windows_sys::w!("EM4DispatchHub.Dispatch");
+
+/// Marks a window that shows the dispatch, for the hub's other processes.
+pub fn mark_dispatch(window: &impl wry::raw_window_handle::HasWindowHandle) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetPropW;
+    use wry::raw_window_handle::RawWindowHandle;
+    if let Ok(RawWindowHandle::Win32(window)) = window.window_handle().map(|w| w.as_raw()) {
+        // SAFETY: the window is this process's own, and the value is never read as a pointer.
+        unsafe { SetPropW(window.hwnd.get() as _, DISPATCH, 1 as _) };
+    }
+}
+
+pub fn dispatch_in_front() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetPropW};
+    // SAFETY: both only look, and take a window that is already gone or none at all.
+    unsafe { !GetPropW(GetForegroundWindow(), DISPATCH).is_null() }
+}
+
 /// Round corners and a border in the theme's colour, which Windows draws from version 11 on.
 fn round(ctx: &egui::Context, frame: &eframe::Frame) -> bool {
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};

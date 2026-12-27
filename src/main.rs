@@ -14,6 +14,7 @@ mod setup;
 mod submod;
 mod switch;
 mod theme;
+mod toast;
 mod update;
 mod web;
 mod window;

@@ -88,6 +88,7 @@ struct WebApp {
     loading: Rc<Cell<bool>>,
     status: Rc<RefCell<Status>>,
     bounds: egui::Rect,
+    clicks: std::sync::mpsc::Receiver<toast::Click>,
     logo: Option<egui::TextureHandle>,
 }
 
@@ -100,6 +101,9 @@ impl WebApp {
         let reported = Rc::new(RefCell::new(Status::new()));
         let (busy, stale, busy_ctx) = (loading.clone(), reported.clone(), cc.egui_ctx.clone());
         let (told, told_ctx, own) = (reported.clone(), cc.egui_ctx.clone(), cc.winit_window().cloned());
+        let (toasts, clicks) = toast::Toasts::new(&cc.egui_ctx);
+        let toasts = Rc::new(toasts);
+        let old = toasts.clone();
         let (home, start) = (url.to_string(), url.to_string());
         let bg = theme::bg();
         let view = wry::WebViewBuilder::new_with_web_context(&mut context)
@@ -116,6 +120,7 @@ impl WebApp {
                 busy.set(matches!(event, wry::PageLoadEvent::Started));
                 if busy.get() {
                     stale.borrow_mut().clear();
+                    old.clear();
                 }
                 busy_ctx.request_repaint();
             })
@@ -124,6 +129,13 @@ impl WebApp {
                 if let Some(status) = status(&message) {
                     *told.borrow_mut() = status;
                     told_ctx.request_repaint();
+                    if let Some(window) = &own {
+                        window::mark_dispatch(window);
+                    }
+                }
+                // Whoever has another dispatch window in front sees it there.
+                if message.get("notify").is_none() || !window::dispatch_in_front() {
+                    toasts.handle(&message);
                 }
                 // A click on a desktop message; egui doesn't run while the window is minimized.
                 if message.get("focus").is_some()
@@ -155,7 +167,7 @@ impl WebApp {
             let size = [i.width() as usize, i.height() as usize];
             cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, &i), egui::TextureOptions::LINEAR)
         });
-        Ok(WebApp { view, _context: context, title, loading, status: reported, bounds: egui::Rect::NOTHING, logo })
+        Ok(WebApp { view, _context: context, title, loading, status: reported, bounds: egui::Rect::NOTHING, clicks, logo })
     }
 
     fn bar(&self, ui: &mut Ui, frame: &eframe::Frame) {
@@ -246,6 +258,14 @@ fn open_in_browser(url: &str) {
 }
 
 impl eframe::App for WebApp {
+    /// Unlike `ui` this also runs while the window is minimized.
+    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+        for (tag, action) in self.clicks.try_iter() {
+            let click = serde_json::json!({ "tag": tag, "action": action });
+            let _ = self.view.evaluate_script(&format!("window.dispatchEvent(new CustomEvent('hub-toast', {{ detail: {click} }}))"));
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let full = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
