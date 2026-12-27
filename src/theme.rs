@@ -165,6 +165,12 @@ pub mod icon {
     pub const LOCK: &str = "\u{E308}";
     pub const ARROW_DOWN: &str = "\u{E03E}";
     pub const PICTURE: &str = "\u{E2CA}";
+    pub const SPARKLE: &str = "\u{E6A2}";
+    pub const BUG: &str = "\u{E5F4}";
+    pub const TRUCK: &str = "\u{E574}";
+    pub const AIRCRAFT: &str = "\u{E5D6}";
+    pub const MAP: &str = "\u{E31A}";
+    pub const SIREN: &str = "\u{E9B8}";
 }
 
 pub fn with_icon(icon: &str, text: &str) -> String {

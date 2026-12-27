@@ -240,6 +240,8 @@ struct AdapterApp {
     hub_news: Arc<Mutex<Vec<mods::Release>>>,
     /// "Elbstadt 0.5.8" or "Hub 2.6.6", the entry open on the news page.
     news_pick: Option<String>,
+    /// The submod or "Hub" the news page is narrowed to.
+    news_filter: Option<String>,
     /// Date of the newest entry the news page has shown, for the dot in the rail.
     news_seen: String,
     /// The Discord login token; it lives in the Credential Manager, never in a log or text.
@@ -304,6 +306,7 @@ impl AdapterApp {
             open_release: None,
             hub_news: Arc::default(),
             news_pick: None,
+            news_filter: None,
             news_seen: read_setting(REG_NEWS_SEEN, ""),
             login: cred::load(discord::CRED_TARGET),
             login_name: None,
@@ -724,14 +727,13 @@ impl AdapterApp {
     }
 
     fn nav_submod(&mut self, ui: &mut Ui, submod: &Rc<Submod>) {
-        let (rect, color) = self.nav_row(ui, Tab::Submod(submod.id.clone()), 54.0, &submod.name);
+        let (glyph, state, state_color, spoken) = self.submod_state(submod);
+        let (rect, color) = self.nav_row(ui, Tab::Submod(submod.id.clone()), 58.0, &format!("{}, {spoken}", submod.name));
         let picture = self.submod_icon(submod);
         tile(ui, egui::Rect::from_center_size(rect.left_center() + vec2(26.0, 0.0), Vec2::splat(36.0)), picture.as_ref(), &submod.name);
-        let (state, attention) = self.submod_state(submod);
         let painter = ui.painter().with_clip_rect(rect.shrink(4.0));
-        painter.text(rect.left_center() + vec2(54.0, -8.0), egui::Align2::LEFT_CENTER, &submod.name, egui::FontId::new(13.5, theme::semibold()), color);
-        let state_color = if attention { theme::WARN_TEXT } else { theme::dim() };
-        painter.text(rect.left_center() + vec2(54.0, 9.0), egui::Align2::LEFT_CENTER, state, egui::FontId::proportional(11.5), state_color);
+        painter.text(rect.left_center() + vec2(54.0, -10.0), egui::Align2::LEFT_CENTER, &submod.name, egui::FontId::new(13.5, theme::semibold()), color);
+        pill(&painter, rect.left_center() + vec2(53.0, 11.0), egui::Align2::LEFT_CENTER, &format!("{glyph} {state}"), state_color);
     }
 
     /// Above the page: its name, the connection and the window buttons. `over` a banner it
@@ -1047,6 +1049,14 @@ fn german_date(iso: &str) -> Option<String> {
     (p.len() == 3).then(|| format!("{}.{}.{}", p[2], p[1], p[0]))
 }
 
+/// "2026-12-04T10:00:00Z" as "Dezember 2026".
+fn german_month(iso: &str) -> Option<String> {
+    const NAMES: [&str; 12] =
+        ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+    let month: usize = iso.get(5..7)?.parse().ok()?;
+    Some(format!("{} {}", NAMES.get(month.checked_sub(1)?)?, iso.get(..4)?))
+}
+
 /// Left and right column of `rect` with a gap between, `share` of the width on the left.
 fn columns(rect: egui::Rect, share: f32) -> (egui::Rect, egui::Rect) {
     const GAP: f32 = 14.0;
@@ -1093,7 +1103,7 @@ fn tile(ui: &Ui, rect: egui::Rect, picture: Option<&egui::TextureHandle>, name: 
 
 /// Fills `rect` with the picture, cut rather than stretched. `focus` says which part stays,
 /// 0 to 1 from the left and from the top.
-fn cover(ui: &Ui, rect: egui::Rect, picture: &egui::TextureHandle, focus: (f32, f32)) {
+fn cover(ui: &Ui, rect: egui::Rect, picture: &egui::TextureHandle, focus: (f32, f32), radius: f32) {
     let (have, want) = (picture.aspect_ratio(), rect.aspect_ratio());
     let part = |share: f32, focus: f32| (1.0 - share) * focus..=(1.0 - share) * focus + share;
     let uv = if want > have {
@@ -1101,7 +1111,16 @@ fn cover(ui: &Ui, rect: egui::Rect, picture: &egui::TextureHandle, focus: (f32, 
     } else {
         egui::Rect::from_x_y_ranges(part(want / have, focus.0), 0.0..=1.0)
     };
-    ui.painter().image(picture.id(), rect, uv, Color32::WHITE);
+    egui::Image::from_texture((picture.id(), rect.size())).uv(uv).corner_radius(radius).paint_at(ui, rect);
+}
+
+/// A small coloured mark with its left edge at `at`, or its right edge with RIGHT_CENTER.
+fn pill(painter: &egui::Painter, at: egui::Pos2, anchor: egui::Align2, text: &str, color: Color32) -> egui::Rect {
+    let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::new(11.0, theme::semibold()), color);
+    let rect = anchor.anchor_size(at, galley.size() + vec2(14.0, 4.0));
+    painter.rect_filled(rect, rect.height() / 2.0, color.gamma_multiply(0.17));
+    painter.galley(rect.min + vec2(7.0, 2.0), galley, color);
+    rect
 }
 
 /// A gradient through `stops` (share of the way, colour), left to right or top to bottom.
@@ -1248,16 +1267,16 @@ impl eframe::App for AdapterApp {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.header(ui, &rows, true));
                 return;
             }
-            // Elbstadt's fire station stands behind the pages only while Elbstadt is chosen.
+            // Elbstadt's skyline stands behind the pages only while Elbstadt is chosen.
             let elbstadt = self.config.as_ref().is_some_and(|c| SUBMOD_IDS.contains(&plain(&c.mod_id).as_str()));
             if elbstadt && let Some(picture) = self.images.get("builtin:background").ready() {
                 let rect = ui.max_rect();
-                cover(ui, rect, &picture, (0.5, 1.0));
+                cover(ui, rect, &picture, (0.5, 0.0), 0.0);
                 shade(ui, rect, false, &[(0.0, theme::bg().gamma_multiply(0.9)), (0.55, theme::bg().gamma_multiply(0.6)), (1.0, theme::chrome())]);
             }
             let page = ui.max_rect().shrink(18.0);
             let share = match self.tab {
-                Tab::News => 250.0 / page.width(),
+                Tab::News => 290.0 / page.width(),
                 Tab::Dispatch => 0.46,
                 _ => 0.5,
             };

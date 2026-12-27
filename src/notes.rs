@@ -1,7 +1,8 @@
 //! Release notes as a small Markdown subset, the same one the server turns into a Discord
 //! post: `#` lines or a line that is all `**bold**` start a section, `-`, `*` or `•`
 //! start a point, `**text**` is bold, a line `![text](https://…)` is a picture, everything
-//! else is plain text.
+//! else is plain text. Older notes write their sections as a bare line above the points,
+//! those become headings too.
 
 #[derive(Debug, PartialEq)]
 pub enum Block {
@@ -26,9 +27,20 @@ pub fn parse(notes: &str) -> Vec<Block> {
         } else {
             Block::Text(line.to_string())
         };
+        if let (Block::Point(_), Some(Block::Text(line))) = (&block, blocks.last_mut())
+            && bare_title(line)
+        {
+            let title = std::mem::take(line);
+            blocks.pop();
+            blocks.push(Block::Heading(title));
+        }
         blocks.push(block);
     }
     blocks
+}
+
+fn bare_title(line: &str) -> bool {
+    line.chars().count() <= 40 && !line.contains("**") && !line.ends_with(['.', ':', ',', '!', '?'])
 }
 
 fn picture(line: &str) -> Option<(&str, &str)> {
@@ -81,6 +93,17 @@ mod tests {
             Block::Text("Neuer AB-AS".into()),
             Block::Text("#5 behoben".into()),
             Block::Text("**fett** und mehr".into()),
+        ]);
+    }
+
+    #[test]
+    fn a_bare_line_above_points_is_a_section() {
+        assert_eq!(parse("Auenburg+ 0.4.0\n\nWache 3\n- Neubau\n\nDazu kommt:\n- Busbahnhof"), [
+            Block::Text("Auenburg+ 0.4.0".into()),
+            Block::Heading("Wache 3".into()),
+            Block::Point("Neubau".into()),
+            Block::Text("Dazu kommt:".into()),
+            Block::Point("Busbahnhof".into()),
         ]);
     }
 
