@@ -2,6 +2,22 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.14.0
+
+### Neu
+- Leitstelle und Handbuch öffnen in eigenen Fenstern des Hubs statt im Browser. Du kannst mehrere Leitstellenfenster nebeneinander öffnen, der Hub merkt sich Größe und Position.
+- Sprechwünsche kommen als Windows-Meldung mit den Knöpfen "Sprechaufforderung" und "Erledigt". So antwortest du, ohne das Spiel zu verlassen.
+- Die Fensterleiste der Leitstelle zeigt den Status von Spiel und Verbindung und färbt sich danach.
+- "Leitstelle öffnen" geht auch ohne eigenen Code.
+
+### Verbessert
+- Der Hub hat eine eigene Fensterleiste und lässt sich maximieren.
+- Die Kanäle heißen jetzt Stable und Beta. Deine Auswahl bleibt erhalten.
+- Wer Mods veröffentlichen darf, findet dafür nach der Anmeldung mit Discord eine eigene Seite im Hub.
+
+### Behoben
+- Das Update des Hubs klappt auch, wenn noch ein Fenster der alten Version offen ist.
+
 ## 2.13.0
 
 ### Neu
