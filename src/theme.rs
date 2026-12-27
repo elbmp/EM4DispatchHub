@@ -112,6 +112,8 @@ pub const LINK: Color32 = rgb(0x8FB6FF);
 pub const GOOD: Color32 = rgb(0x2EC98E);
 pub const WARN: Color32 = rgb(0xF0A03C);
 pub const BAD: Color32 = rgb(0xE8524A);
+/// Behind the close button, as Windows has it.
+pub const CLOSE: Color32 = rgb(0xC42B1C);
 pub const OFF: Color32 = rgb(0x5A5C61);
 // Status written as text, lighter than the dots (--good-text and friends).
 pub const GOOD_TEXT: Color32 = rgb(0x62D9AD);

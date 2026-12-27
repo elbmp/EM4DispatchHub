@@ -17,7 +17,7 @@ rfd = "0.18.0"
 ring = "0.17.14"
 serde_json = { version = "1.0.154", features = ["arbitrary_precision"] }
 ureq = { version = "3.5.1", features = ["json"] }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security_Credentials", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56.0"
 wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
 

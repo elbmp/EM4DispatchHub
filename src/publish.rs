@@ -890,7 +890,7 @@ impl Page {
             let mark = crate::pill(ui.painter(), at, egui::Align2::LEFT_CENTER, &text, color);
             ui.advance_cursor_after_rect(mark);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if crate::window::button(ui, icon::REFRESH, "Erneut prüfen") {
+                if crate::window::button(ui, icon::REFRESH, "Erneut prüfen").clicked() {
                     self.refresh();
                 }
             });

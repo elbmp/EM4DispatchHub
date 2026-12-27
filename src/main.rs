@@ -165,6 +165,17 @@ impl Tab {
             Tab::Game => ("Spiel", "Ordner, Config und Einstellungen von EM4"),
         }
     }
+
+    fn icon(&self) -> &'static str {
+        match self {
+            Tab::Dispatch => icon::HEADSET,
+            Tab::Submod(_) => icon::PACKAGE,
+            Tab::Access => icon::KEY,
+            Tab::Publish => icon::UPLOAD,
+            Tab::News => icon::NEWS,
+            Tab::Game => icon::GAME,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Hash)]
@@ -667,8 +678,8 @@ impl AdapterApp {
     }
 
     /// Mark and name, then the pages; the submods in the middle grow with the catalog.
-    fn rail(&mut self, ui: &mut Ui) {
-        window::drag(ui);
+    fn rail(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        window::drag(ui, frame);
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.add_space(2.0);
         ui.horizontal(|ui| {
@@ -683,7 +694,7 @@ impl AdapterApp {
             });
         });
         ui.add_space(12.0);
-        self.nav(ui, Tab::Dispatch, icon::HEADSET, "Leitstelle", false);
+        self.nav(ui, Tab::Dispatch, "Leitstelle", false);
         let submods = self.submods.clone();
         let group = if submods.len() == 1 { "Submod" } else { "Submods" };
         ui.add_space(12.0);
@@ -697,17 +708,17 @@ impl AdapterApp {
             }
             if submods.is_empty() {
                 let label = if matches!(self.catalog_state, Some(Err(_))) { "Nicht erreichbar" } else { "Noch keine" };
-                self.nav(ui, Tab::Submod(String::new()), icon::PACKAGE, label, false);
+                self.nav(ui, Tab::Submod(String::new()), label, false);
             }
         });
-        self.nav(ui, Tab::Access, icon::KEY, "Zugänge", false);
+        self.nav(ui, Tab::Access, "Zugänge", false);
         if publish {
-            self.nav(ui, Tab::Publish, icon::UPLOAD, "Veröffentlichen", false);
+            self.nav(ui, Tab::Publish, "Veröffentlichen", false);
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            self.nav(ui, Tab::Game, icon::GAME, "Spiel", false);
+            self.nav(ui, Tab::Game, "Spiel", false);
             let unread = self.tab != Tab::News && self.unread_news();
-            self.nav(ui, Tab::News, icon::NEWS, "Neuigkeiten", unread);
+            self.nav(ui, Tab::News, "Neuigkeiten", unread);
         });
     }
 
@@ -729,7 +740,8 @@ impl AdapterApp {
         (rect, if lit { theme::STRONG } else { theme::TEXT })
     }
 
-    fn nav(&mut self, ui: &mut Ui, tab: Tab, glyph: &str, label: &str, mark: bool) {
+    fn nav(&mut self, ui: &mut Ui, tab: Tab, label: &str, mark: bool) {
+        let glyph = tab.icon();
         let (rect, color) = self.nav_row(ui, tab, NAV_HEIGHT, label);
         let painter = ui.painter();
         painter.text(rect.left_center() + vec2(24.0, 0.0), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(19.0), color);
@@ -751,19 +763,23 @@ impl AdapterApp {
 
     /// Above the page: its name, the connection and the window buttons. `over` a banner it
     /// has no ground of its own.
-    fn header(&mut self, ui: &mut Ui, rows: &[StatusRow; 4], over: bool) {
-        window::drag(ui);
+    fn header(&mut self, ui: &mut Ui, rows: &[StatusRow; 4], over: bool, frame: &eframe::Frame) {
+        window::drag(ui, frame);
         let hub_update = self.update.lock().unwrap().as_ref().map(|r| r.version.clone());
-        let (title, subtitle) = if over { ("", "") } else { self.tab.heading() };
         let bar = ui.max_rect();
-        ui.horizontal(|ui| {
-            ui.set_min_height(bar.height());
-            ui.add(egui::Label::new(RichText::new(title).size(18.0).family(theme::semibold()).color(theme::STRONG)).selectable(false));
-            ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(subtitle).size(12.5).color(theme::dim())).selectable(false));
+        let rest = window::buttons(ui, bar);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rest).layout(Layout::left_to_right(Align::Center)), |ui| {
+            if !over {
+                let (title, subtitle) = self.tab.heading();
+                let (tile, _) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::hover());
+                ui.painter().rect_filled(tile, 8, theme::accent().gamma_multiply(0.3));
+                ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, self.tab.icon(), egui::FontId::proportional(17.0), theme::bright());
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(title).size(17.0).family(theme::semibold()).color(theme::STRONG)).selectable(false));
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(subtitle).size(12.5).color(theme::dim())).selectable(false));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                window::buttons(ui);
                 ui.add_space(10.0);
                 ui.spacing_mut().item_spacing.x = 6.0;
                 // On a banner the text needs a ground, the picture may be bright there.
@@ -1188,7 +1204,7 @@ fn shell_open(url: &str) -> bool {
 }
 
 impl eframe::App for AdapterApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Worker threads only update shared state; repaint now and then to show it.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         if self.game_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
@@ -1249,10 +1265,10 @@ impl eframe::App for AdapterApp {
             .exact_size(228.0)
             .resizable(false)
             .show_separator_line(false)
-            .show(ui, |ui| self.rail(ui));
-        let title = Margin { left: 20, right: 6, top: 0, bottom: 0 };
+            .show(ui, |ui| self.rail(ui, frame));
+        let title = Margin { left: 16, ..Margin::ZERO };
         if page.is_none() {
-            egui::Panel::top("title").frame(bar(title)).exact_size(TITLE_HEIGHT).show_separator_line(false).show(ui, |ui| self.header(ui, &rows, false));
+            egui::Panel::top("title").frame(bar(title)).exact_size(TITLE_HEIGHT).show_separator_line(false).show(ui, |ui| self.header(ui, &rows, false, frame));
         }
         egui::Panel::bottom("bar")
             .frame(bar(Margin { left: 16, right: 16, top: 12, bottom: 12 }))
@@ -1262,9 +1278,9 @@ impl eframe::App for AdapterApp {
             if let Some(submod) = &page {
                 let area = ui.max_rect();
                 self.submod_page(ui, submod);
-                let strip = area.with_max_y(area.top() + TITLE_HEIGHT).with_max_x(area.right() - 6.0);
+                let strip = area.with_max_y(area.top() + TITLE_HEIGHT);
                 shade(ui, area.with_max_y(strip.bottom()), false, &[(0.0, theme::chrome().gamma_multiply(0.75)), (1.0, theme::chrome().gamma_multiply(0.0))]);
-                ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.header(ui, &rows, true));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.header(ui, &rows, true, frame));
                 return;
             }
             // Elbstadt's skyline stands behind the pages only while Elbstadt is chosen.
@@ -1325,7 +1341,7 @@ impl eframe::App for AdapterApp {
         });
         let ctx = ui.ctx().clone();
         self.ask_dialog(&ctx);
-        window::edges(&ctx);
+        window::edges(&ctx, frame);
     }
 
     fn persist_egui_memory(&self) -> bool {

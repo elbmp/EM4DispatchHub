@@ -2,12 +2,12 @@
 //! page under the hub's own title bar. Each window is a process of its own, so a page that
 //! hangs doesn't take the connection to the game with it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use super::*;
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 
-const BAR: f32 = 38.0;
+const BAR: f32 = 40.0;
 /// Left around the page, because the page would swallow the mouse at the window's edges.
 const RIM: f32 = 4.0;
 
@@ -50,11 +50,43 @@ fn open_from(home: &str, url: &str) {
     }
 }
 
+/// What the dispatch reports for the window's bar: kind and text of each part.
+type Status = Vec<(String, String)>;
+
+/// Reads a page's message. Pages without one leave the bar as it is.
+fn status(message: &serde_json::Value) -> Option<Status> {
+    let list = message.get("status")?.as_array()?;
+    let text = |v: &serde_json::Value, key| v.get(key)?.as_str().map(|s| s.chars().take(60).collect::<String>());
+    Some(list.iter().take(3).filter_map(|v| Some((text(v, "kind")?, text(v, "text")?))).collect())
+}
+
+fn tint(kind: &str) -> Color32 {
+    match kind {
+        "error" => theme::BAD_TEXT,
+        "warn" => theme::WARN_TEXT,
+        "ok" => theme::GOOD_TEXT,
+        _ => theme::dim(),
+    }
+}
+
+/// The bar's gradient: the worst of what is reported, the theme's accent without a report.
+fn glow(status: &Status) -> Color32 {
+    let worst = ["error", "warn", "ok"].into_iter().find(|kind| status.iter().any(|(k, _)| k == kind));
+    match worst {
+        Some("error") => theme::BAD,
+        Some("warn") => theme::WARN,
+        Some(_) => theme::GOOD,
+        None => theme::accent(),
+    }
+}
+
 struct WebApp {
     view: wry::WebView,
     // The view uses it until it is gone, so it comes after the view.
     _context: wry::WebContext,
     title: Rc<RefCell<String>>,
+    loading: Rc<Cell<bool>>,
+    status: Rc<RefCell<Status>>,
     bounds: egui::Rect,
     logo: Option<egui::TextureHandle>,
 }
@@ -62,8 +94,12 @@ struct WebApp {
 impl WebApp {
     fn new(cc: &eframe::CreationContext, url: &str) -> wry::Result<Self> {
         let title = Rc::new(RefCell::new(String::new()));
+        let loading = Rc::new(Cell::new(true));
         let mut context = wry::WebContext::new(Some(window::data_dir().join("Browser")));
         let (shown, ctx) = (title.clone(), cc.egui_ctx.clone());
+        let reported = Rc::new(RefCell::new(Status::new()));
+        let (busy, stale, busy_ctx) = (loading.clone(), reported.clone(), cc.egui_ctx.clone());
+        let (told, told_ctx, own) = (reported.clone(), cc.egui_ctx.clone(), cc.winit_window().cloned());
         let (home, start) = (url.to_string(), url.to_string());
         let bg = theme::bg();
         let view = wry::WebViewBuilder::new_with_web_context(&mut context)
@@ -75,6 +111,32 @@ impl WebApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
                 *shown.borrow_mut() = title;
                 ctx.request_repaint();
+            })
+            .with_on_page_load_handler(move |event, _| {
+                busy.set(matches!(event, wry::PageLoadEvent::Started));
+                if busy.get() {
+                    stale.borrow_mut().clear();
+                }
+                busy_ctx.request_repaint();
+            })
+            .with_ipc_handler(move |request| {
+                let Ok(message) = serde_json::from_str::<serde_json::Value>(request.body()) else { return };
+                if let Some(status) = status(&message) {
+                    *told.borrow_mut() = status;
+                    told_ctx.request_repaint();
+                }
+                // A click on a desktop message; egui doesn't run while the window is minimized.
+                if message.get("focus").is_some()
+                    && let Some(window) = &own
+                {
+                    window.set_minimized(false);
+                    window.focus_window();
+                }
+            })
+            // The dispatch asks once its own switch for desktop messages is turned on.
+            .with_permission_handler(|kind| match kind {
+                wry::PermissionKind::Notifications => wry::PermissionResponse::Allow,
+                _ => wry::PermissionResponse::Default,
             })
             .with_navigation_handler(move |to| {
                 let stays = same_host(&start, &to) || to == "about:blank";
@@ -93,38 +155,74 @@ impl WebApp {
             let size = [i.width() as usize, i.height() as usize];
             cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, &i), egui::TextureOptions::LINEAR)
         });
-        Ok(WebApp { view, _context: context, title, bounds: egui::Rect::NOTHING, logo })
+        Ok(WebApp { view, _context: context, title, loading, status: reported, bounds: egui::Rect::NOTHING, logo })
     }
 
-    fn bar(&self, ui: &mut Ui) {
-        window::drag(ui);
-        ui.horizontal(|ui| {
-            ui.set_min_height(BAR);
-            ui.spacing_mut().item_spacing.x = 9.0;
-            if let Some(logo) = &self.logo {
-                ui.add(egui::Image::from_texture((logo.id(), Vec2::splat(20.0))));
+    fn bar(&self, ui: &mut Ui, frame: &eframe::Frame) {
+        let bar = ui.max_rect();
+        let status = self.status.borrow();
+        let glow = glow(&status);
+        shade(ui, bar, true, &[(0.0, glow.gamma_multiply(0.28)), (0.45, glow.gamma_multiply(0.0))]);
+        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme::border()));
+        window::drag(ui, frame);
+        let rest = window::buttons(ui, bar.with_max_y(bar.bottom() - 1.0));
+        let row = |rect, layout| egui::UiBuilder::new().max_rect(rect).layout(layout);
+        ui.scope_builder(row(rest, Layout::right_to_left(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_space(8.0);
+            ui.painter().vline(ui.cursor().right(), rest.shrink(12.0).y_range(), Stroke::new(1.0, theme::border()));
+            ui.add_space(8.0);
+            // The page covers whatever hangs below the bar, so a button's name shows inside it.
+            let mut hint = None;
+            let mut tool = |ui: &mut Ui, glyph, name| {
+                let button = window::button(ui, glyph, name);
+                if button.hovered() || button.has_focus() {
+                    hint = Some(name);
+                }
+                button.clicked()
+            };
+            if tool(ui, icon::OPEN, "Im Browser öffnen")
+                && let Ok(url) = self.view.url()
+            {
+                open_in_browser(&url);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                window::buttons(ui);
-                ui.add_space(8.0);
-                if window::button(ui, icon::OPEN, "Im Browser öffnen")
-                    && let Ok(url) = self.view.url()
-                {
-                    open_in_browser(&url);
+            if tool(ui, icon::REFRESH, "Neu laden") && self.view.reload().is_ok() {
+                self.loading.set(true);
+            }
+            if tool(ui, icon::BACK, "Zurück") {
+                let _ = self.view.evaluate_script("history.back()");
+            }
+            if let Some(hint) = hint {
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(theme::dim())).selectable(false));
+            }
+            let left = egui::Rect::from_min_max(bar.min + vec2(12.0, 0.0), egui::pos2(ui.cursor().right() - 10.0, rest.bottom()));
+            ui.scope_builder(row(left, Layout::left_to_right(Align::Center)), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if let Some(logo) = &self.logo {
+                    ui.add(egui::Image::from_texture((logo.id(), Vec2::splat(22.0))));
                 }
-                if window::button(ui, icon::REFRESH, "Neu laden") {
-                    let _ = self.view.reload();
-                }
-                if window::button(ui, icon::BACK, "Zurück") {
-                    let _ = self.view.evaluate_script("history.back()");
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let title = RichText::new(self.title.borrow().as_str()).size(13.0).family(theme::semibold()).color(theme::STRONG);
+                let title = RichText::new(self.title.borrow().as_str()).size(13.5).family(theme::semibold()).color(theme::STRONG);
+                ui.scope(|ui| {
+                    // A long title gives way to the status, not the other way round.
+                    ui.set_max_width((ui.available_width() - 150.0 * status.len() as f32).max(60.0));
                     ui.add(egui::Label::new(title).selectable(false).truncate());
                 });
+                for (kind, text) in status.iter() {
+                    let mark = pill(ui.painter(), ui.cursor().left_center(), egui::Align2::LEFT_CENTER, text, tint(kind));
+                    ui.advance_cursor_after_rect(mark);
+                }
+                let url = self.view.url().unwrap_or_default();
+                ui.add(egui::Label::new(RichText::new(host(&url).unwrap_or_default()).size(12.0).color(theme::hint())).selectable(false).truncate());
             });
         });
+        if self.loading.get() {
+            let at = (ui.input(|i| i.time) as f32 * 0.8).fract() * 1.3 - 0.3;
+            let (from, to) = (at.max(0.0), (at + 0.3).min(1.0));
+            let strip = egui::Rect::from_x_y_ranges(bar.left() + bar.width() * from..=bar.left() + bar.width() * to, bar.bottom() - 2.0..=bar.bottom());
+            ui.painter().rect_filled(strip, 0, theme::bright());
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
     }
 
     /// Windows places the page itself, in pixels of the screen.
@@ -148,11 +246,11 @@ fn open_in_browser(url: &str) {
 }
 
 impl eframe::App for WebApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let full = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let bar = egui::Frame::new().fill(theme::chrome()).inner_margin(Margin { left: 12, right: 6, top: 0, bottom: 0 });
-        egui::Panel::top("bar").frame(bar).exact_size(BAR).show_separator_line(false).show(ui, |ui| self.bar(ui));
+        let bar = egui::Frame::new().fill(theme::chrome());
+        egui::Panel::top("bar").frame(bar).exact_size(BAR).show_separator_line(false).show(ui, |ui| self.bar(ui, frame));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::chrome())).show(ui, |ui| {
             let mut area = ui.max_rect();
             if !full {
@@ -160,7 +258,7 @@ impl eframe::App for WebApp {
             }
             self.fit(&ctx, area);
         });
-        window::edges(&ctx);
+        window::edges(&ctx, frame);
         // Coming back to the window lands on the title bar; typing is meant for the page.
         if ctx.input(|i| i.focused && i.pointer.any_released() || i.events.contains(&egui::Event::WindowFocused(true))) {
             let _ = self.view.focus();
@@ -198,6 +296,18 @@ pub fn run(url: &str) -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_takes_the_color_of_the_worst_status() {
+        let read = |text: &str| status(&serde_json::from_str(text).unwrap());
+        let ok = read(r#"{"status":[{"kind":"ok","text":"Verbunden"}]}"#).unwrap();
+        assert_eq!((ok.len(), glow(&ok)), (1, theme::GOOD));
+        let mixed = read(r#"{"status":[{"kind":"ok","text":"Spiel"},{"kind":"error","text":"Nicht verbunden"},{"kind":7}]}"#).unwrap();
+        assert_eq!((mixed.len(), glow(&mixed)), (2, theme::BAD));
+        assert_eq!(glow(&read(r#"{"status":[{"kind":"off","text":"Keine Sitzung"}]}"#).unwrap()), theme::accent());
+        assert!(read(r#"{"focus":true}"#).is_none());
+        assert!(read(r#"{"status":"ok"}"#).is_none());
+    }
 
     #[test]
     fn only_pages_of_the_same_site_stay_in_the_hub() {
