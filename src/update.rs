@@ -11,8 +11,8 @@ use serde_json::Value;
 use crate::adapter::{Level, Shared, log_error};
 use crate::mods::Release;
 
-const LATEST: &str = "https://api.github.com/repos/itshypax/AUBLstAdapter/releases/latest";
-const RELEASES: &str = "https://api.github.com/repos/itshypax/AUBLstAdapter/releases?per_page=10";
+const LATEST: &str = "https://api.github.com/repos/itshypax/EM4DispatchHub/releases/latest";
+const RELEASES: &str = "https://api.github.com/repos/itshypax/EM4DispatchHub/releases?per_page=10";
 pub const EXE_NAME: &str = "EM4DispatchHub.exe";
 /// Names the hub had before; a self-update keeps the file name, so the new version renames itself.
 const OLD_NAMES: [&str; 5] = ["EMLstHub.exe", "AUBPlusHub.exe", "AUBLstHub.exe", "AUBLstAdapter.exe", "emlst-adapter.exe"];
@@ -50,7 +50,7 @@ fn download(exe: &Path, shared: &Mutex<Shared>) -> Result<Option<Ready>, String>
     let http: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(300))).build().into();
     let release: Value = http
         .get(LATEST)
-        .header("User-Agent", "AUBLstAdapter")
+        .header("User-Agent", "EM4DispatchHub")
         .header("Accept", "application/vnd.github+json")
         .call()
         .and_then(|mut res| res.body_mut().read_json())
@@ -69,7 +69,7 @@ fn download(exe: &Path, shared: &Mutex<Shared>) -> Result<Option<Ready>, String>
 
     let file = exe.with_extension("new");
     let mut out = fs::File::create(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let res = http.get(url).header("User-Agent", "AUBLstAdapter").call().map_err(|e| format!("{url}: {e}"))?;
+    let res = http.get(url).header("User-Agent", "EM4DispatchHub").call().map_err(|e| format!("{url}: {e}"))?;
     let written = io::copy(&mut res.into_body().into_reader(), &mut out).map_err(|e| format!("{url}: {e}"));
     drop(out);
     // A cut connection leaves a short file; GitHub states the size, and TLS covers the rest.
@@ -101,7 +101,7 @@ pub fn history() -> Result<Vec<Release>, String> {
     let http: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build().into();
     let list: Value = http
         .get(RELEASES)
-        .header("User-Agent", "AUBLstAdapter")
+        .header("User-Agent", "EM4DispatchHub")
         .header("Accept", "application/vnd.github+json")
         .call()
         .and_then(|mut res| res.body_mut().read_json())
