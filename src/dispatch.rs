@@ -125,11 +125,18 @@ impl AdapterApp {
         });
 
         let url = self.dispatch_url().unwrap_or_default();
-        let label = RichText::new(with_icon(icon::OPEN, "Leitstelle im Browser öffnen")).size(14.5).color(theme::ON_PRIMARY);
-        let open = egui::Button::new(label).fill(theme::PRIMARY).corner_radius(6).min_size(vec2(width, 40.0));
-        if ui.horizontal(|ui| ui.add(open)).inner.on_hover_text(&url).clicked() && !shell_open(&url) {
-            self.fail("Der Browser lässt sich nicht öffnen".into());
-        }
+        let browser = 124.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            let label = RichText::new(with_icon(icon::WINDOW, "Leitstelle öffnen")).size(14.5).color(theme::ON_PRIMARY);
+            let open = egui::Button::new(label).fill(theme::PRIMARY).corner_radius(6).min_size(vec2(width - browser - gap, 40.0));
+            let in_browser = egui::Button::new(with_icon(icon::OPEN, "Im Browser")).corner_radius(6).min_size(vec2(browser, 40.0));
+            let opened = ui.add(open).on_hover_text("In einem Fenster des Hubs. Größe und Platz merkt er sich.").clicked().then(|| web::open(&url));
+            let opened = ui.add(in_browser).on_hover_text(&url).clicked().then(|| shell_open(&url)).or(opened);
+            if opened == Some(false) {
+                self.fail("Die Leitstelle lässt sich nicht öffnen".into());
+            }
+        });
         let each = (width - 2.0 * gap) / 3.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;

@@ -463,7 +463,8 @@ impl AdapterApp {
                 "Handbuch" => icon::BOOK,
                 _ => icon::OPEN,
             };
-            if ui.add(quiet(with_icon(glyph, label))).on_hover_text(url).clicked() && !shell_open(url) {
+            let open = if label == "Handbuch" { web::open } else { shell_open };
+            if ui.add(quiet(with_icon(glyph, label))).on_hover_text(url).clicked() && !open(url) {
                 self.fail("Der Browser lässt sich nicht öffnen".into());
             }
         }

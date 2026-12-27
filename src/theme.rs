@@ -137,6 +137,11 @@ pub mod icon {
     pub const BAD: &str = "\u{E4E4}";
     pub const MINIMIZE: &str = "\u{E32A}";
     pub const CLOSE: &str = "\u{E4F6}";
+    pub const MAXIMIZE: &str = "\u{E45E}";
+    pub const RESTORE: &str = "\u{E1CC}";
+    pub const UPLOAD: &str = "\u{E4C0}";
+    pub const BACK: &str = "\u{E058}";
+    pub const WINDOW: &str = "\u{E5DA}";
     pub const MONITOR: &str = "\u{E32E}";
     pub const SPEAKER: &str = "\u{E44A}";
     pub const MEMORY: &str = "\u{E9C4}";
