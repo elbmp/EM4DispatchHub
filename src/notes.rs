@@ -1,12 +1,14 @@
 //! Release notes as a small Markdown subset, the same one the server turns into a Discord
 //! post: `#` lines or a line that is all `**bold**` start a section, `-`, `*` or `•`
-//! start a point, `**text**` is bold, everything else is plain text.
+//! start a point, `**text**` is bold, a line `![text](https://…)` is a picture, everything
+//! else is plain text.
 
 #[derive(Debug, PartialEq)]
 pub enum Block {
     Heading(String),
     Point(String),
     Text(String),
+    Picture { alt: String, url: String },
 }
 
 pub fn parse(notes: &str) -> Vec<Block> {
@@ -17,6 +19,8 @@ pub fn parse(notes: &str) -> Vec<Block> {
         }
         let block = if let Some(title) = heading(line) {
             Block::Heading(title.to_string())
+        } else if let Some((alt, url)) = picture(line) {
+            Block::Picture { alt: alt.trim().to_string(), url: url.trim().to_string() }
         } else if let Some(point) = ["- ", "* ", "• "].iter().find_map(|p| line.strip_prefix(p)) {
             Block::Point(point.trim().to_string())
         } else {
@@ -25,6 +29,11 @@ pub fn parse(notes: &str) -> Vec<Block> {
         blocks.push(block);
     }
     blocks
+}
+
+fn picture(line: &str) -> Option<(&str, &str)> {
+    let (alt, url) = line.strip_prefix("![")?.strip_suffix(')')?.split_once("](")?;
+    url.trim().starts_with("http").then_some((alt, url))
 }
 
 fn heading(line: &str) -> Option<&str> {
@@ -72,6 +81,15 @@ mod tests {
             Block::Text("Neuer AB-AS".into()),
             Block::Text("#5 behoben".into()),
             Block::Text("**fett** und mehr".into()),
+        ]);
+    }
+
+    #[test]
+    fn a_picture_needs_a_line_of_its_own() {
+        assert_eq!(parse("![Wache 4](https://dl.x/w4.jpg)\nsiehe ![so](https://x/a.png) hier\n![kaputt](a.png)"), [
+            Block::Picture { alt: "Wache 4".into(), url: "https://dl.x/w4.jpg".into() },
+            Block::Text("siehe ![so](https://x/a.png) hier".into()),
+            Block::Text("![kaputt](a.png)".into()),
         ]);
     }
 

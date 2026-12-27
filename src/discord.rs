@@ -53,7 +53,7 @@ fn reply(mut conn: TcpStream, status: &str, body: &str) {
 }
 
 fn page(text: &str) -> String {
-    format!("<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><title>AUBPlusHub</title></head><body><p>{text}</p></body></html>")
+    format!("<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><title>EM4 Dispatch Hub</title></head><body><p>{text}</p></body></html>")
 }
 
 pub fn wait_for_code(listener: &TcpListener, hub_state: &str, deadline: Instant, cancel: &AtomicBool) -> Result<String, String> {

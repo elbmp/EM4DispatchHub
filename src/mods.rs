@@ -35,9 +35,10 @@ pub const LOCAL_ONLY: &[&str] = &[
     // EM4's editor/debug mode copies loaded models to <model>.__em4debug_<pid>_<n>.v3o.
     "**/*.__em4debug_*",
 ];
-/// Mod folders that got a new name, (old, new). An update moves the player's copy over,
-/// so only what changed is loaded.
-const RENAMED: &[(&str, &str)] = &[("AUBMP Hypax Submod", "AUBPlus")];
+/// Mod folders that got a new name, (old, new), the latest old name first. An update moves
+/// the player's copy over, so only what changed is loaded.
+const RENAMED: &[(&str, &str)] =
+    &[("AUBPlus", "ELBMP"), ("AUBMP Hypax Submod", "ELBMP"), ("AUBMP Hypax Submod", "AUBPlus")];
 /// Inside a backup folder the hub made, so pruning never touches backups of the mod's own scripts.
 const BACKUP_MARK: &str = "aublst-hub-backup.txt";
 const TEMP_SUFFIX: &str = ".aublst-tmp";
@@ -288,14 +289,21 @@ pub fn installed_in(mods_dir: &Path, folder: &str) -> Option<Installed> {
     installed(&mods_dir.join(folder)).or_else(|| installed(&old_folder(mods_dir, folder)?))
 }
 
-/// A catalog entry still pointing at a folder name the mod gave up.
-pub fn renamed_away(folder: &str) -> bool {
-    RENAMED.iter().any(|(old, _)| old.eq_ignore_ascii_case(folder))
+/// A catalog entry still pointing at a folder name the mod gave up. Only once the catalog
+/// also has the new name: until its first version is out, players keep the old entry.
+pub fn renamed_away(folder: &str, channels: &[Channel]) -> bool {
+    RENAMED.iter().any(|(old, new)| old.eq_ignore_ascii_case(folder) && channels.iter().any(|c| c.folder.eq_ignore_ascii_case(new)))
 }
 
 /// Only a folder the hub installed (with MARKER): the author's own copies stay put.
 fn old_folder(mods_dir: &Path, folder: &str) -> Option<PathBuf> {
     RENAMED.iter().filter(|(_, n)| n.eq_ignore_ascii_case(folder)).map(|(o, _)| mods_dir.join(o)).find(|o| o.join(MARKER).is_file())
+}
+
+/// Where the mod lies today: under its name, or still under the one before it.
+pub fn current_folder(mods_dir: &Path, folder: &str) -> PathBuf {
+    let new = mods_dir.join(folder);
+    if new.is_dir() { new } else { old_folder(mods_dir, folder).unwrap_or(new) }
 }
 
 /// Renames an installed mod folder to `folder` when RENAMED says it had another name.
@@ -323,9 +331,11 @@ pub fn move_renamed(mods_dir: &Path, folder: &str) -> Result<(), String> {
 pub fn moved_path(path: &Path) -> Option<PathBuf> {
     let parts: Vec<_> = path.components().collect();
     let at = parts.iter().rposition(|c| c.as_os_str().eq_ignore_ascii_case("Mods"))? + 1;
-    let (_, new) = RENAMED.iter().find(|(old, _)| parts.get(at).is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(old)))?;
-    let moved: PathBuf = parts.iter().enumerate().map(|(i, c)| if i == at { std::ffi::OsStr::new(new) } else { c.as_os_str() }).collect();
-    (!path.exists() && moved.exists()).then_some(moved)
+    let names = RENAMED.iter().filter(|(old, _)| parts.get(at).is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(old)));
+    let mut moved = names.map(|(_, new)| -> PathBuf {
+        parts.iter().enumerate().map(|(i, c)| if i == at { std::ffi::OsStr::new(new) } else { c.as_os_str() }).collect()
+    });
+    if path.exists() { None } else { moved.find(|m| m.exists()) }
 }
 
 // ------------------------------------------------------------------ plan and apply
@@ -488,7 +498,7 @@ pub fn apply(
                 }
             }
             fs::create_dir_all(&backup).map_err(|e| err("Sicherung", &backup, e))?;
-            let note = format!("Vom Auenburg+ Hub vor dem Wechsel auf {} gesichert.\r\n", m.version);
+            let note = format!("Vom EM4 Dispatch Hub vor dem Wechsel auf {} gesichert.\r\n", m.version);
             fs::write(backup.join(BACKUP_MARK), note).map_err(|e| err("Sicherung", &backup, e))?;
             backed_up = true;
         }
@@ -556,7 +566,7 @@ pub fn post_json(http: &ureq::Agent, url: &str, auth: Option<(&str, &str)>, body
     Ok(value)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Channel {
     pub mod_id: String,
     pub mod_name: String,
@@ -590,9 +600,78 @@ impl Channel {
     }
 }
 
+/// A mod's page as the catalog describes it. Every field may be missing, the page does
+/// without. Pictures are web addresses.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct About {
+    pub title: String,
+    pub tagline: String,
+    pub text: String,
+    /// "#rrggbb", tints the window while the mod is chosen.
+    pub color: String,
+    pub icon: String,
+    pub logo: String,
+    pub banner: String,
+    pub images: Vec<String>,
+    pub features: Vec<Feature>,
+    /// (label, address)
+    pub links: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Feature {
+    /// A glyph of the icon font, only for what is built in.
+    pub icon: &'static str,
+    pub title: String,
+    pub text: String,
+}
+
+impl About {
+    fn parse(v: &Value) -> About {
+        let text = |v: &Value| v.as_str().unwrap_or_default().trim().to_string();
+        // A path here would make the hub read a file, or knock at a foreign network share.
+        let picture = |v: &Value| Some(text(v)).filter(|url| crate::images::web(url, &server())).unwrap_or_default();
+        let list = |key: &str| v[key].as_array().cloned().unwrap_or_default();
+        let features = list("features").into_iter().map(|f| Feature { icon: "", title: text(&f["title"]), text: text(&f["text"]) });
+        let links = list("links").into_iter().map(|l| (text(&l["label"]), text(&l["url"]))).collect::<Vec<_>>();
+        About {
+            title: text(&v["title"]),
+            tagline: text(&v["tagline"]),
+            text: text(&v["text"]),
+            color: text(&v["color"]),
+            icon: picture(&v["icon_url"]),
+            logo: picture(&v["logo_url"]),
+            banner: picture(&v["banner_url"]),
+            images: list("images").iter().map(picture).filter(|url| !url.is_empty()).collect(),
+            features: features.filter(|f| !f.title.is_empty()).collect(),
+            // The button hands the address to Windows, which would also run a program.
+            links: links.into_iter().filter(|(label, url)| !label.is_empty() && url.starts_with("https://")).collect(),
+        }
+    }
+
+    /// `self` where the server says something, `other` for the rest.
+    pub fn or(self, other: About) -> About {
+        let text = |a: String, b: String| if a.is_empty() { b } else { a };
+        About {
+            title: text(self.title, other.title),
+            tagline: text(self.tagline, other.tagline),
+            text: text(self.text, other.text),
+            color: text(self.color, other.color),
+            icon: text(self.icon, other.icon),
+            logo: text(self.logo, other.logo),
+            banner: text(self.banner, other.banner),
+            images: if self.images.is_empty() { other.images } else { self.images },
+            features: if self.features.is_empty() { other.features } else { self.features },
+            links: if self.links.is_empty() { other.links } else { self.links },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     pub channels: Vec<Channel>,
+    /// What a mod's page shows, by mod id; only for mods the server describes.
+    pub about: HashMap<String, About>,
     pub unknown_codes: Vec<String>,
     pub login: LoginCheck,
     /// The token the request went out with, to drop a verdict that outlived a logout.
@@ -612,7 +691,11 @@ pub enum LoginCheck {
 pub fn parse_catalog(v: &Value) -> Catalog {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let mut channels = Vec::new();
+    let mut about = HashMap::new();
     for m in v["mods"].as_array().into_iter().flatten() {
+        if m["about"].is_object() {
+            about.insert(text(&m["mod_id"]), About::parse(&m["about"]));
+        }
         for c in m["channels"].as_array().into_iter().flatten() {
             let ver = &c["version"];
             let own = text(&c["name"]);
@@ -650,7 +733,7 @@ pub fn parse_catalog(v: &Value) -> Catalog {
         Value::Null if v.get("login_name").is_some() => LoginCheck::Rejected,
         _ => LoginCheck::NotSent,
     };
-    Catalog { channels, unknown_codes, login, sent_with: None }
+    Catalog { channels, about, unknown_codes, login, sent_with: None }
 }
 
 /// The login token rides in the body like the codes; without one the field stays out.
@@ -673,7 +756,7 @@ pub fn current_verdict(check: LoginCheck, sent_with: Option<&str>, current: Opti
     if sent_with == current { check } else { LoginCheck::NotSent }
 }
 
-/// Progress of an install or repair, read by the Submod tab.
+/// Progress of an install or repair, read by the submod's page.
 #[derive(Clone, Debug, Default)]
 pub struct Job {
     pub phase: String,
@@ -1034,7 +1117,6 @@ mod tests {
         assert_eq!(installed_in(&mods, "AUBPlus"), None);
         put(&mods, &format!("AUBMP Hypax Submod/{MARKER}"), r#"{"version":"0.1.9"}"#);
         assert_eq!(installed_in(&mods, "AUBPlus").map(|i| i.version).as_deref(), Some("0.1.9"), "the update is offered before the move");
-        assert!(renamed_away("aubmp hypax submod") && !renamed_away("AUBPlus"));
         move_renamed(&mods, "aubplus").unwrap();
         assert_eq!(read(&mods, "aubplus/4_LST/AUBMP.cfg").as_deref(), Some("{}"));
         assert!(!mods.join("AUBMP Hypax Submod").exists());
@@ -1047,6 +1129,55 @@ mod tests {
         move_renamed(&mods, "AUBPlus").unwrap();
         assert!(mods.join("AUBMP Hypax Submod").is_dir());
         fs::remove_dir_all(mods.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_mods_page_comes_from_the_catalog_and_may_be_missing() {
+        let mods = |about: Value| {
+            let mut m = json!({ "mod_id": "X", "name": "X", "channels": [{ "name": "Stabil", "version": { "version": "1.0", "folder": "X" } }] });
+            if !about.is_null() {
+                m["about"] = about;
+            }
+            parse_catalog(&json!({ "mods": [m] }))
+        };
+        assert!(mods(Value::Null).about.is_empty());
+        assert_eq!(mods(Value::Null).channels.len(), 1);
+        let about = mods(json!({
+            "title": "Hafen", "features": [{ "title": "Kran" }, { "text": "ohne Titel" }], "images": ["https://x/1.jpg", 7],
+            "links": [{ "label": "Forum", "url": "https://x" }, { "label": "Böse", "url": "C:\\Windows\\cmd.exe" }]
+        }));
+        let about = about.about["X"].clone();
+        assert_eq!((about.title.as_str(), about.features.len(), about.images.len()), ("Hafen", 1, 1));
+        assert_eq!(about.links, [("Forum".to_string(), "https://x".to_string())]);
+
+        let merged = about.or(About { title: "Alt".into(), tagline: "Bleibt".into(), ..Default::default() });
+        assert_eq!((merged.title.as_str(), merged.tagline.as_str()), ("Hafen", "Bleibt"));
+    }
+
+    #[test]
+    fn the_latest_old_folder_moves_to_elbmp() {
+        let mods = temp("elbmp").join("Mods");
+        for (folder, version) in [("AUBPlus", "0.5.7"), ("AUBMP Hypax Submod", "0.1.9")] {
+            put(&mods, &format!("{folder}/{MARKER}"), &format!(r#"{{"version":"{version}"}}"#));
+            put(&mods, &format!("{folder}/4_LST/AUBMP.cfg"), version);
+        }
+        assert_eq!(installed_in(&mods, "ELBMP").map(|i| i.version).as_deref(), Some("0.5.7"));
+        move_renamed(&mods, "ELBMP").unwrap();
+        assert_eq!(read(&mods, "ELBMP/4_LST/AUBMP.cfg").as_deref(), Some("0.5.7"));
+        assert!(!mods.join("AUBPlus").exists() && mods.join("AUBMP Hypax Submod").is_dir());
+        assert_eq!(moved_path(&mods.join(r"AUBPlus\4_LST\AUBMP.cfg")), Some(mods.join(r"ELBMP\4_LST\AUBMP.cfg")));
+        fs::remove_dir_all(mods.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_old_channel_stays_until_the_new_name_is_in_the_catalog() {
+        let list = |folders: &[&str]| -> Vec<Channel> { folders.iter().map(|f| Channel { folder: f.to_string(), ..Default::default() }).collect() };
+        let shown = |folders: &[&str]| -> Vec<String> {
+            let all = list(folders);
+            all.iter().filter(|c| !renamed_away(&c.folder, &all)).map(|c| c.folder.clone()).collect()
+        };
+        assert_eq!(shown(&["AUBMP Hypax Submod", "AUBPlus"]), ["AUBPlus"]);
+        assert_eq!(shown(&["AUBMP Hypax Submod", "AUBPlus", "ELBMP"]), ["ELBMP"]);
     }
 
     #[cfg(windows)]

@@ -1,44 +1,125 @@
 //! Colours and fonts of the AUBLst dispatch frontend (frontend/src/styles/app.css),
 //! so the adapter looks like part of it.
 
+use std::cell::Cell;
 use std::path::Path;
 
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, Stroke};
 
-pub const BG: Color32 = Color32::from_rgb(16, 17, 19);
-pub const CARD: Color32 = Color32::from_rgb(21, 22, 25);
-pub const FIELD: Color32 = Color32::from_rgb(11, 12, 13);
-pub const BOX: Color32 = Color32::from_rgb(23, 24, 27);
-pub const BORDER: Color32 = Color32::from_rgb(42, 44, 48);
-pub const BUTTON: Color32 = Color32::from_rgb(38, 40, 44);
-pub const BUTTON_HOVER: Color32 = Color32::from_rgb(50, 53, 59);
-pub const TEXT: Color32 = Color32::from_rgb(233, 234, 236);
+/// The colours that follow the mod: surfaces, borders and the accent. Text and status
+/// colours stay the same, so "verbunden" is green everywhere.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Palette {
+    chrome: Color32,
+    bg: Color32,
+    card: Color32,
+    boxed: Color32,
+    field: Color32,
+    border: Color32,
+    button: Color32,
+    hover: Color32,
+    dim: Color32,
+    hint: Color32,
+    accent: Color32,
+    /// The accent as text or a thin line on dark, light enough to read.
+    pub bright: Color32,
+    on_accent: Color32,
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// Grey with AUBMP's red.
+pub const NEUTRAL: Palette = Palette {
+    chrome: rgb(0x0D0F12),
+    bg: rgb(0x14171B),
+    card: rgb(0x1A1D22),
+    boxed: rgb(0x1E2227),
+    field: rgb(0x0E1013),
+    border: rgb(0x2B2F36),
+    button: rgb(0x272B32),
+    hover: rgb(0x333841),
+    dim: rgb(0xA3A8B2),
+    hint: rgb(0x7B818C),
+    accent: rgb(0xD3121D),
+    bright: rgb(0xFF6B66),
+    on_accent: Color32::WHITE,
+};
+
+/// Night blue and petrol, from Elbstadt's brand.
+pub const ELBSTADT: Palette = Palette {
+    chrome: rgb(0x0A1824),
+    bg: rgb(0x0E202F),
+    card: rgb(0x122A3D),
+    boxed: rgb(0x143046),
+    field: rgb(0x0A1A27),
+    border: rgb(0x1F3F57),
+    button: rgb(0x1A3A52),
+    hover: rgb(0x23496A),
+    dim: rgb(0x9FB4C4),
+    hint: rgb(0x7891A3),
+    accent: rgb(0x008578),
+    bright: rgb(0x4FD0C2),
+    on_accent: Color32::WHITE,
+};
+
+impl Palette {
+    /// The grey surfaces with a submod's own accent, as "#rrggbb" from the catalog.
+    pub fn tinted(color: &str) -> Option<Palette> {
+        let hex = color.strip_prefix('#').filter(|h| h.len() == 6)?;
+        let accent = rgb(u32::from_str_radix(hex, 16).ok()?);
+        let luminance = |c: Color32| (299 * c.r() as u32 + 587 * c.g() as u32 + 114 * c.b() as u32) / 1000;
+        let mut bright = accent;
+        while luminance(bright) < 150 {
+            bright = bright.lerp_to_gamma(Color32::WHITE, 0.15);
+        }
+        let on_accent = if luminance(accent) > 140 { NEUTRAL.chrome } else { Color32::WHITE };
+        Some(Palette { accent, bright, on_accent, ..NEUTRAL })
+    }
+
+    pub fn accent(&self) -> Color32 {
+        self.accent
+    }
+
+    pub fn on_accent(&self) -> Color32 {
+        self.on_accent
+    }
+}
+
+thread_local! {
+    // Only the UI thread draws.
+    static CURRENT: Cell<Palette> = const { Cell::new(NEUTRAL) };
+}
+
+pub fn use_palette(ctx: &egui::Context, palette: Palette) {
+    if CURRENT.replace(palette) != palette {
+        ctx.set_visuals_of(egui::Theme::Dark, visuals());
+    }
+}
+
+macro_rules! palette_colors {
+    ($($name:ident)*) => { $(pub fn $name() -> Color32 { CURRENT.get().$name })* };
+}
+palette_colors!(chrome bg card boxed field border button hover dim hint accent bright on_accent);
+
+pub const TEXT: Color32 = rgb(0xE9EAEC);
 pub const STRONG: Color32 = Color32::WHITE;
-pub const DIM: Color32 = Color32::from_rgb(154, 157, 164);
-pub const HINT: Color32 = Color32::from_rgb(92, 95, 101);
 // Primary buttons and selected tabs are light with dark text, as in the frontend.
-pub const PRIMARY: Color32 = Color32::from_rgb(233, 234, 236);
-pub const ON_PRIMARY: Color32 = BG;
-pub const LINK: Color32 = Color32::from_rgb(143, 182, 255);
-pub const GOOD: Color32 = Color32::from_rgb(46, 201, 142);
-pub const WARN: Color32 = Color32::from_rgb(240, 160, 60);
-pub const BAD: Color32 = Color32::from_rgb(232, 82, 74);
-pub const OFF: Color32 = Color32::from_rgb(90, 92, 97);
+pub const PRIMARY: Color32 = rgb(0xE9EAEC);
+pub const ON_PRIMARY: Color32 = rgb(0x101113);
+pub const LINK: Color32 = rgb(0x8FB6FF);
+pub const GOOD: Color32 = rgb(0x2EC98E);
+pub const WARN: Color32 = rgb(0xF0A03C);
+pub const BAD: Color32 = rgb(0xE8524A);
+pub const OFF: Color32 = rgb(0x5A5C61);
 // Status written as text, lighter than the dots (--good-text and friends).
-pub const GOOD_TEXT: Color32 = Color32::from_rgb(98, 217, 173);
-pub const WARN_TEXT: Color32 = Color32::from_rgb(255, 195, 107);
-pub const BAD_TEXT: Color32 = Color32::from_rgb(255, 133, 128);
-pub const DANGER_FILL: Color32 = Color32::from_rgb(128, 45, 41);
-// The hub's launcher look: dark title and bottom bar, red for the active tab and the
-// wordmark, blue for "Spiel starten", panels that let the picture through.
-pub const CHROME: Color32 = Color32::from_rgb(12, 13, 14);
-pub const ACCENT: Color32 = Color32::from_rgb(214, 56, 46);
-pub const LAUNCH: Color32 = Color32::from_rgb(26, 115, 232);
-pub const GLASS: Color32 = Color32::from_rgba_premultiplied(11, 12, 14, 217);
-pub const GLASS_EDGE: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 20);
-pub const WARN_FILL: Color32 = Color32::from_rgb(144, 96, 36);
-pub const WARN_BG: Color32 = Color32::from_rgb(36, 30, 22);
-pub const BAD_BG: Color32 = Color32::from_rgb(40, 22, 22);
+pub const GOOD_TEXT: Color32 = rgb(0x62D9AD);
+pub const WARN_TEXT: Color32 = rgb(0xFFC36B);
+pub const BAD_TEXT: Color32 = rgb(0xFF8580);
+pub const WARN_FILL: Color32 = rgb(0x906024);
+pub const WARN_BG: Color32 = rgb(0x241E16);
+pub const BAD_BG: Color32 = rgb(0x281616);
 
 /// Codepoints in assets/Phosphor.ttf, from phosphoricons.com.
 pub mod icon {
@@ -46,7 +127,6 @@ pub mod icon {
     pub const DISCONNECT: &str = "\u{EB56}";
     pub const COPY: &str = "\u{E1CA}";
     pub const CHECK: &str = "\u{E182}";
-    pub const LINK: &str = "\u{E2E2}";
     pub const OPEN: &str = "\u{E5DE}";
     pub const FOLDER: &str = "\u{E256}";
     pub const FILE: &str = "\u{E23A}";
@@ -73,6 +153,18 @@ pub mod icon {
     pub const PACKAGE: &str = "\u{E390}";
     pub const GAME: &str = "\u{E26E}";
     pub const NEWS: &str = "\u{E344}";
+    pub const KEY: &str = "\u{E2D6}";
+    pub const BOOK: &str = "\u{E0E6}";
+    pub const CARET_RIGHT: &str = "\u{E13A}";
+    pub const BUILDINGS: &str = "\u{E102}";
+    pub const FIRST_AID: &str = "\u{E56E}";
+    pub const CREW: &str = "\u{E68E}";
+    pub const ANCHOR: &str = "\u{E514}";
+    pub const SERVER: &str = "\u{E2A0}";
+    pub const SEND: &str = "\u{E398}";
+    pub const LOCK: &str = "\u{E308}";
+    pub const ARROW_DOWN: &str = "\u{E03E}";
+    pub const PICTURE: &str = "\u{E2CA}";
 }
 
 pub fn with_icon(icon: &str, text: &str) -> String {
@@ -88,30 +180,30 @@ pub fn bold() -> FontFamily {
 }
 
 /// egui draws the bar's text in the selection stroke, which is dark for the white
-/// selection and vanishes on the empty part of the bar; blue and white read on both.
+/// selection and vanishes on the empty part of the bar; the accent and white read on both.
 pub fn progress(share: f32, text: impl Into<String>) -> egui::ProgressBar {
-    egui::ProgressBar::new(share).fill(LAUNCH).text(egui::RichText::new(text).color(STRONG))
+    egui::ProgressBar::new(share).fill(accent()).text(egui::RichText::new(text).color(STRONG))
 }
 
 pub fn visuals() -> egui::Visuals {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = CARD;
-    v.faint_bg_color = CARD;
-    v.extreme_bg_color = FIELD;
-    v.text_edit_bg_color = Some(FIELD);
+    v.panel_fill = bg();
+    v.window_fill = card();
+    v.faint_bg_color = card();
+    v.extreme_bg_color = field();
+    v.text_edit_bg_color = Some(field());
     v.hyperlink_color = LINK;
-    v.weak_text_color = Some(DIM);
+    v.weak_text_color = Some(dim());
     v.selection.bg_fill = PRIMARY;
     v.selection.stroke = Stroke::new(1.0, ON_PRIMARY);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border());
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    for (w, fill) in [(&mut v.widgets.inactive, BUTTON), (&mut v.widgets.hovered, BUTTON_HOVER), (&mut v.widgets.active, BUTTON_HOVER)] {
+    for (w, fill) in [(&mut v.widgets.inactive, button()), (&mut v.widgets.hovered, hover()), (&mut v.widgets.active, hover())] {
         w.bg_fill = fill;
         w.weak_bg_fill = fill;
         w.fg_stroke = Stroke::new(1.0, TEXT);
     }
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, border());
     v
 }
 

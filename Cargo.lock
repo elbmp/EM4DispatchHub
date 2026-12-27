@@ -377,6 +377,7 @@ dependencies = [
  "chrono",
  "eframe",
  "flate2",
+ "image",
  "rfd",
  "ring",
  "serde_json",
@@ -1492,6 +1493,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

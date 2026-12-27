@@ -129,6 +129,53 @@ pub fn mod_configs(mods: &Path, folder_fits: impl Fn(&str) -> bool, mod_id: &imp
     found
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModConfig {
+    pub folder: String,
+    pub path: PathBuf,
+    pub mod_id: String,
+}
+
+/// The dispatch config of every mod folder, by folder name. Unlike `mod_configs` also the
+/// ones whose id names another folder, such as a working copy: here the player picks.
+pub fn all_configs(mods: &Path, mod_id: impl Fn(&Path) -> Option<String>) -> Vec<ModConfig> {
+    let mut found = Vec::new();
+    cfg_files(mods, 0, 2, &mut found);
+    found.sort();
+    let mut configs: Vec<ModConfig> = Vec::new();
+    for (_, path) in found {
+        let Some(folder) = mod_folder(&path).filter(|f| configs.iter().all(|c| c.folder != *f)) else { continue };
+        if let Some(mod_id) = mod_id(&path) {
+            configs.push(ModConfig { folder, path, mod_id });
+        }
+    }
+    configs.sort_by_key(|c| c.folder.to_lowercase());
+    configs
+}
+
+/// The two configs the switch shows side by side: the one in use and the one before it,
+/// always in the same order, so each keeps its place while going back and forth.
+pub fn switch_pair(configs: &[ModConfig], current: &Path, last: &Path, submods: &[&str]) -> Vec<usize> {
+    let same = |a: &Path, b: &Path| a.as_os_str().eq_ignore_ascii_case(b.as_os_str());
+    let at = |path: &Path| configs.iter().position(|c| same(&c.path, path));
+    let is_submod = |c: &ModConfig| submods.contains(&c.mod_id.as_str());
+    let installed = |c: &ModConfig| names_folder(&c.mod_id, &c.folder);
+    let other = |want: bool| configs.iter().position(|c| is_submod(c) == want && installed(c));
+    let Some(current) = at(current) else {
+        let mut pair: Vec<usize> = [other(false), other(true)].into_iter().flatten().collect();
+        pair.sort();
+        return pair;
+    };
+    // Nothing chosen before: from AUBMP to the submod and the other way round.
+    let second = at(last)
+        .filter(|i| *i != current)
+        .or_else(|| other(!is_submod(&configs[current])))
+        .or_else(|| (0..configs.len()).find(|i| *i != current));
+    let mut pair: Vec<usize> = [Some(current), second].into_iter().flatten().collect();
+    pair.sort();
+    pair
+}
+
 /// The highest config; two at the same height are a guess, so none.
 fn highest(mut found: Vec<(usize, PathBuf)>) -> Option<PathBuf> {
     found.sort();
@@ -140,7 +187,7 @@ fn highest(mut found: Vec<(usize, PathBuf)>) -> Option<PathBuf> {
 
 /// Mod ids can't hold spaces (the server takes `[A-Za-z0-9_.-]`), so `AUBMP_Hypax_Submod`
 /// names the folder `AUBMP Hypax Submod`.
-fn names_folder(id: &str, folder: &str) -> bool {
+pub fn names_folder(id: &str, folder: &str) -> bool {
     id.replace('_', " ").eq_ignore_ascii_case(&folder.replace('_', " "))
 }
 
@@ -235,6 +282,24 @@ mod tests {
     }
 
     #[test]
+    fn the_switch_keeps_both_configs_in_place() {
+        let config = |folder: &str, id: &str| ModConfig { folder: folder.into(), path: format!(r"M\{folder}\a.cfg").into(), mod_id: id.into() };
+        let all = [config("AUBMP", "AUBMP"), config("AUBMP Edited", "AUBMP"), config("ELBMP", "ELBMP"), config("ELBMP WIP", "ELBMP")];
+        let pair = |current: &str, last: &str| {
+            let path = |f: &str| PathBuf::from(format!(r"m\{f}\A.CFG"));
+            switch_pair(&all, &path(current), &path(last), &["ELBMP"])
+        };
+        assert_eq!(pair("AUBMP", ""), [0, 2], "the submod is offered without having been used");
+        assert_eq!(pair("ELBMP", ""), [0, 2]);
+        assert_eq!(pair("", ""), [0, 2], "both to choose from on the first start");
+        assert_eq!(pair("AUBMP", "ELBMP WIP"), [0, 3]);
+        assert_eq!(pair("ELBMP WIP", "AUBMP"), [0, 3]);
+        assert_eq!(pair("ELBMP WIP", "gone"), [0, 3]);
+        assert_eq!(switch_pair(&all[..1], &all[0].path, Path::new(""), &["ELBMP"]), [0]);
+        assert_eq!(switch_pair(&[], Path::new("a"), Path::new(""), &[]), [0usize; 0]);
+    }
+
+    #[test]
     fn the_game_and_its_config_are_found_from_the_mod_folder() {
         let root = std::env::temp_dir().join("aublst-adapter-setup-test");
         let _ = fs::remove_dir_all(&root);
@@ -257,6 +322,8 @@ mod tests {
         let copy = root.join(r"Game\Mods\AUBMP Edited\4_LST");
         fs::create_dir_all(&copy).unwrap();
         fs::write(copy.join("AUBMP.cfg"), "AUBMP").unwrap();
+        let shown: Vec<_> = all_configs(&root.join(r"Game\Mods"), mod_id).into_iter().map(|c| c.path).collect();
+        assert_eq!(shown, [lst.join("AUBMP.cfg"), copy.join("AUBMP.cfg")], "the working copy is on offer");
         let elsewhere = root.join(r"Downloads\AUBLstAdapter.exe");
         assert_eq!(find_config(&elsewhere, Some(&root.join("Game")), mod_id), Some(lst.join("AUBMP.cfg")));
         assert_eq!(mod_folder(&lst.join("AUBMP.cfg")).as_deref(), Some("AUBMP"));

@@ -1,5 +1,5 @@
 fn main() {
-    // The Auenburg+ icon for the exe in Explorer; the window sets its own at runtime.
+    // The hub's icon for the exe in Explorer; the window sets its own at runtime.
     println!("cargo:rerun-if-changed=assets/logo.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
