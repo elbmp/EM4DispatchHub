@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "aublst-adapter"
-version = "2.11.2"
+version = "2.12.0"
 dependencies = [
  "base64",
  "chrono",
