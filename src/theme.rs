@@ -135,8 +135,6 @@ pub mod icon {
     pub const INFO: &str = "\u{E06C}";
     pub const WARN: &str = "\u{E4E0}";
     pub const BAD: &str = "\u{E4E4}";
-    pub const WIFI: &str = "\u{E4EA}";
-    pub const WIFI_OFF: &str = "\u{E4F2}";
     pub const MINIMIZE: &str = "\u{E32A}";
     pub const CLOSE: &str = "\u{E4F6}";
     pub const MONITOR: &str = "\u{E32E}";

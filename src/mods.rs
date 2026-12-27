@@ -365,7 +365,7 @@ impl Plan {
 pub fn plan(m: &Manifest, mods_dir: &Path, cache: &mut HashCache, trust: bool, progress: &dyn Fn(usize, usize)) -> Result<Plan, String> {
     let (mod_dir, base_dir) = (mods_dir.join(&m.folder), mods_dir.join(&m.base_folder));
     if !base_dir.is_dir() {
-        return Err(format!("{} fehlt. Nötig ist {} {}.", m.base_folder, m.base_folder, m.base_label));
+        return Err(format!("{} fehlt im Ordner Mods. Nötig ist {} {}.", m.base_folder, m.base_folder, m.base_label));
     }
     let base_by_hash: HashMap<&str, &str> = m.base.iter().map(|e| (e.sha256.as_str(), e.path.as_str())).collect();
     let mut plan = Plan::default();
@@ -785,7 +785,7 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
         (j.phase, j.done, j.total) = (phase.into(), done, total);
     };
     let result = (|| -> Result<String, String> {
-        set("Lade das Manifest", 0, 0);
+        set("Dateiliste laden", 0, 0);
         let http = agent(Duration::from_secs(600));
         let url = format!("{server}/mods/{}/versions/{}/manifest", channel.mod_id, channel.version);
         let manifest = parse_manifest(&post_json(&http, &url, None, &with_login(json!({ "codes": codes }), login.as_deref()))?)?;
@@ -800,12 +800,12 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
         let note = move_renamed(&mods_dir, &manifest.folder).err();
         let old = installed(&mods_dir.join(&manifest.folder)).map(|i| i.version).unwrap_or_default();
         let mut cache = HashCache::load(cache_file);
-        let checked = |i: usize, n: usize| set("Prüfe Dateien", i as u64, n as u64);
+        let checked = |i: usize, n: usize| set("Dateien prüfen", i as u64, n as u64);
         let plan = plan(&manifest, &mods_dir, &mut cache, trust, &checked);
         let _ = cache.save();
         let plan = plan?;
         let mut fetch = fetch_http(&http);
-        let result = apply(&manifest, &plan, &game_dir, &old, &mut cache, &mut fetch, &|d, t| set("Lade und kopiere", d, t));
+        let result = apply(&manifest, &plan, &game_dir, &old, &mut cache, &mut fetch, &|d, t| set("Laden und kopieren", d, t));
         let _ = cache.save();
         result?;
         let done = if plan.is_empty() && trust {
@@ -814,7 +814,7 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
             format!("{} {} geprüft, alles in Ordnung", channel.mod_name, manifest.version)
         } else {
             format!(
-                "{} {} installiert: {} geladen, {} aus {} kopiert, {} entfernt",
+                "{} {} installiert. Dateien: {} geladen, {} aus {} kopiert, {} entfernt",
                 channel.mod_name,
                 manifest.version,
                 plan.download.len(),

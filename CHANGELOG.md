@@ -11,7 +11,9 @@ Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der
 
 ### Verbessert
 - In der Seitenleiste steht die Version des Submods als farbige Marke unter dem Namen: grün ist aktuell, gelb heißt Update, grau ist nicht installiert.
+- Oben rechts steht, wie es um die Leitstelle steht und was als Nächstes dran ist. Ein Klick darauf öffnet die Seite Leitstelle.
 - Abschnitte in den Änderungen haben eigene Symbole und sind leichter zu überfliegen.
+- Hinweise und Meldungen im Hub sind kürzer und klarer.
 
 ## 2.12.0
 

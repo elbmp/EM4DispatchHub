@@ -904,12 +904,12 @@ fn settle(s: &Session, batch: &mut Batch, sending: &mut bool, payload: &Value, r
             let mut dropped = payload.to_string();
             dropped.truncate(dropped.floor_char_boundary(4000));
             // The data holds player names and raw game reports, so it stays on this machine.
-            let text = format!("Sync {MAX_REJECTIONS}-mal abgelehnt, Daten verworfen. Antwort: {answer}");
+            let text = format!("Der Server hat die Spieldaten {MAX_REJECTIONS}-mal abgelehnt, sie sind verworfen. Antwort: {answer}");
             log_error(&format!("{text}. Daten: {dropped}"));
-            s.note(Level::Bad, format!("{text}. Die Daten stehen im error.log."));
+            s.note(Level::Bad, format!("{text}. Sie stehen im error.log."));
             *batch = Batch::default();
         } else {
-            s.fail(format!("Sync abgelehnt: {answer}"));
+            s.fail(format!("Der Server lehnt die Spieldaten ab: {answer}"));
         }
     }
 }
@@ -1130,7 +1130,7 @@ pub fn send_crash_log(s: &Session, log: &[u8]) {
     });
     while !s.stopped() {
         match s.api.call(&s.http, "crash_log", &s.token, Some(&body)) {
-            Ok(_) => return s.note(Level::Good, "Absturz-Log an die Leitstelle gesendet"),
+            Ok(_) => return s.note(Level::Good, "Absturz-Log an den Betreiber der Leitstelle gesendet"),
             // An AUBLst without `crash_log` ends up here too, nothing the player could do.
             Err(e) if e.rejected => return log_error(&format!("Absturz-Log senden abgelehnt: {e}")),
             Err(_) => s.pause(Duration::from_secs(30)),
@@ -1922,7 +1922,7 @@ mod tests {
         let mut text = String::new();
         flate2::read::GzDecoder::new(&packed[..]).read_to_string(&mut text).unwrap();
         assert_eq!((text.as_str(), body["session_token"].as_str()), ("!GameLoop : 1 seconds\n", Some("tok")));
-        assert_eq!(log_texts(&s), ["Absturz-Log an die Leitstelle gesendet"], "a refusal stays out of the window");
+        assert_eq!(log_texts(&s), ["Absturz-Log an den Betreiber der Leitstelle gesendet"], "a refusal stays out of the window");
     }
 
     #[test]

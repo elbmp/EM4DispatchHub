@@ -819,7 +819,7 @@ impl PublishApp {
         if c.configs > 0 {
             let host = host_of(&mods::server()).to_string();
             if c.foreign_configs.is_empty() {
-                check(ui, true, format!("Leitstellen-Config zeigt auf {host}"), Some(format!("4_LST, {} Datei(en)", c.configs)));
+                check(ui, true, format!("Leitstellen-Config zeigt auf {host}"), Some(format!("4_LST, {} {}", c.configs, if c.configs == 1 { "Datei" } else { "Dateien" })));
             } else {
                 check(ui, false, format!("Leitstellen-Config zeigt nicht auf {host}"), Some(c.foreign_configs.iter().map(|n| format!("4_LST/{n}")).collect::<Vec<_>>().join(", ")));
             }

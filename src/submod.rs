@@ -31,6 +31,13 @@ impl News {
     }
 }
 
+/// What the channel has instead of the installed version; after a switch from Test to
+/// Stabil that can be an older one.
+fn offer(channel: &Channel, installed: &mods::Installed) -> String {
+    let what = if update::newer(&channel.version, &installed.version) { "Update" } else { &channel.name };
+    format!("{what} {}", channel.version)
+}
+
 /// How a release stands to what is installed.
 type Mark = (&'static str, Color32);
 
@@ -135,7 +142,7 @@ impl AdapterApp {
                 let names: Vec<String> = opened.iter().map(|(_, channel, name)| format!("{name}, {channel}")).collect();
                 self.code_note = Some((true, format!("Freigeschaltet: {}", names.join("; "))));
             } else if self.code_note.is_none() {
-                self.code_note = Some((true, "Der Code gilt, du hattest den Kanal schon.".into()));
+                self.code_note = Some((true, "Den Kanal zu diesem Code hattest du schon.".into()));
             }
         }
         match mods::current_verdict(catalog.login, catalog.sent_with.as_deref(), self.login.as_deref()) {
@@ -221,7 +228,7 @@ impl AdapterApp {
             }
             None => (icon::DOWNLOAD, "Nicht installiert".into(), theme::dim(), "nicht installiert".into()),
             Some(i) if i.version != channel.version => {
-                (icon::DOWNLOAD, format!("Update {}", channel.version), theme::WARN_TEXT, format!("Update auf {}", channel.version))
+                (icon::DOWNLOAD, offer(channel, i), theme::WARN_TEXT, format!("{} installiert, {}", i.version, offer(channel, i)))
             }
             Some(i) => (icon::CHECK, i.version.clone(), theme::GOOD_TEXT, format!("{}, aktuell", i.version)),
         }
@@ -241,13 +248,13 @@ impl AdapterApp {
     /// Why installing is not possible right now, if it isn't.
     fn submod_lock(&self, channel: &Channel) -> Option<String> {
         if self.session.is_some() {
-            Some("Während einer Leitstellen-Sitzung gesperrt. Erst trennen.".into())
+            Some("Erst die Leitstelle trennen.".into())
         } else if self.game_running {
             Some("Erst das Spiel beenden.".into())
         } else if !matches!(self.game_dir_state, Pick::Ok) {
             Some("Erst den Spielordner auf der Seite Spiel wählen.".into())
         } else if !self.mods_dir().join(&channel.base_folder).is_dir() {
-            Some(format!("{} fehlt. Nötig ist {} {}.", channel.base_folder, channel.base_folder, channel.base_label))
+            Some(format!("Erst {} {} installieren, es fehlt im Ordner Mods.", channel.base_folder, channel.base_label))
         } else {
             None
         }
@@ -255,11 +262,11 @@ impl AdapterApp {
 
     /// While the list is empty: what the server said, instead of a page.
     pub fn no_submods(&mut self, ui: &mut Ui) {
-        card(ui, "Liste vom Server", |ui| {
+        card(ui, "Submods", |ui| {
             let text = match &self.catalog_state {
-                None => "Frage den Server nach Versionen.".to_string(),
+                None => "Die Liste wird geladen.".to_string(),
                 Some(Err(e)) => format!("Server nicht erreichbar: {e}"),
-                Some(Ok(())) => "Auf dem Server liegt noch keine Version.".into(),
+                Some(Ok(())) => "Auf dem Server liegt noch kein Submod.".into(),
             };
             ui.add(egui::Label::new(RichText::new(text).color(theme::dim())).wrap());
             let busy = self.catalog_busy.load(Ordering::SeqCst);
@@ -335,7 +342,7 @@ impl AdapterApp {
                 let share = if j.total > 0 { j.done as f32 / j.total as f32 } else { 0.0 };
                 let detail = match j.phase.as_str() {
                     _ if j.total == 0 => j.phase.clone(),
-                    "Prüfe Dateien" => format!("{}: {} von {}", j.phase, j.done, j.total),
+                    "Dateien prüfen" => format!("{}: {} von {}", j.phase, j.done, j.total),
                     _ => format!("{}: {:.0} von {:.0} MB", j.phase, j.done as f64 / 1048576.0, j.total as f64 / 1048576.0),
                 };
                 ui.add(theme::progress(share, detail).desired_height(22.0).desired_width(inner.width().min(560.0)));
@@ -382,30 +389,20 @@ impl AdapterApp {
 
     fn version_line(&self, ui: &mut Ui, channel: &Channel, installed: Option<&mods::Installed>) {
         let size = format!("{:.0} MB", channel.download_bytes as f64 / 1048576.0);
-        let parts: Vec<(String, bool)> = match installed {
-            None => vec![("Nicht installiert. Neueste Version ist ".into(), false), (channel.version.clone(), true), (format!(", {size}."), false)],
+        let (version, state, color, more) = match installed {
+            None => (&channel.version, "Nicht installiert".to_string(), theme::TEXT, size),
             Some(i) if i.version != channel.version => {
-                let behind = match channel.behind(&i.version) {
-                    Some(1) => ", eine Version weiter".to_string(),
-                    Some(n) => format!(", {n} Versionen weiter"),
-                    None => String::new(),
-                };
-                vec![
-                    ("Installiert ist ".into(), false),
-                    (i.version.clone(), true),
-                    (", neu ist ".into(), false),
-                    (channel.version.clone(), true),
-                    (format!("{behind}. Höchstens {size}."), false),
-                ]
+                let behind = channel.behind(&i.version).filter(|n| *n > 1).map(|n| format!("{n} Versionen zurück, "));
+                (&i.version, offer(channel, i), theme::WARN_TEXT, format!("{}höchstens {size}", behind.unwrap_or_default()))
             }
-            Some(i) => vec![("Installiert ist ".into(), false), (i.version.clone(), true), (", das ist aktuell.".into(), false)],
+            Some(i) => (&i.version, "Aktuell".into(), theme::GOOD_TEXT, String::new()),
         };
-        let mut job = egui::text::LayoutJob::default();
-        for (text, strong) in parts {
-            let (family, color) = if strong { (theme::bold(), theme::STRONG) } else { (egui::FontFamily::Proportional, theme::TEXT) };
-            job.append(&text, 0.0, egui::TextFormat { font_id: egui::FontId::new(14.0, family), color, ..Default::default() });
+        ui.label(RichText::new(format!("Version {version}")).size(14.0).family(theme::semibold()).color(theme::STRONG));
+        let mark = pill(ui.painter(), ui.available_rect_before_wrap().left_center(), egui::Align2::LEFT_CENTER, &state, color);
+        ui.allocate_rect(mark, egui::Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &state));
+        if !more.is_empty() {
+            ui.label(RichText::new(more).size(12.5).color(theme::TEXT));
         }
-        ui.label(job);
     }
 
     fn channel_switch(&mut self, ui: &mut Ui, submod: &Submod, channel: &Channel) {
@@ -451,7 +448,7 @@ impl AdapterApp {
         if installed {
             let button = if update { quiet(with_icon(icon::PLAY, "Spielen")) } else { big(with_icon(icon::PLAY, "Spielen"), theme::on_accent(), theme::accent()) };
             let lock = self.start_lock();
-            let hover = format!("Startet das Spiel mit {} und stellt die Leitstelle darauf um.", submod.name);
+            let hover = format!("Startet das Spiel mit {0} und stellt die Leitstelle auf {0} um.", submod.name);
             if ui.add_enabled(lock.is_none(), button).on_hover_text(hover).on_disabled_hover_text(lock.unwrap_or_default()).clicked() {
                 let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 match self.configs.iter().find(|c| c.folder.eq_ignore_ascii_case(&folder)).map(|c| c.path.clone()) {
@@ -467,7 +464,7 @@ impl AdapterApp {
                 _ => icon::OPEN,
             };
             if ui.add(quiet(with_icon(glyph, label))).on_hover_text(url).clicked() && !shell_open(url) {
-                self.fail("Browser öffnen fehlgeschlagen".into());
+                self.fail("Der Browser lässt sich nicht öffnen".into());
             }
         }
         if installed {
@@ -481,7 +478,7 @@ impl AdapterApp {
             }
         }
         let busy = self.catalog_busy.load(Ordering::SeqCst) || self.update_busy.load(Ordering::SeqCst);
-        let hover = format!("Nach Updates suchen, für alle Submods und den Hub. Zuletzt geprüft {}.", self.checked.1);
+        let hover = format!("Nach Updates für Submods und Hub suchen. Zuletzt um {}.", self.checked.1);
         if ui.add_enabled(!busy, quiet(icon::REFRESH.into())).on_hover_text(&hover).on_disabled_hover_text("Suche läuft").clicked() {
             self.check_updates();
         }
@@ -580,7 +577,7 @@ impl AdapterApp {
 
     /// Testers get a code for a private channel; it stays in the registry.
     pub fn access(&mut self, ui: &mut Ui) {
-        ui.add(egui::Label::new("Ein Code schaltet einen privaten Kanal frei. Der Submod steht danach links in der Liste.").wrap());
+        ui.add(egui::Label::new("Ein Code schaltet einen privaten Kanal frei. Neue Submods stehen danach links in der Liste.").wrap());
         let mut submit = false;
         ui.horizontal(|ui| {
             let field = egui::TextEdit::singleline(&mut self.code_input)
@@ -794,7 +791,7 @@ impl AdapterApp {
         let title = egui::Rect::from_min_max(egui::pos2(left.x, rect.top()), rect.max);
         ui.scope_builder(egui::UiBuilder::new().max_rect(title).layout(Layout::right_to_left(Align::Center)), |ui| {
             if let Some(submod) = &news.submod
-                && ui.button("Zur Seite").on_hover_text(format!("Öffnet die Seite von {}", submod.name)).clicked()
+                && ui.button(format!("{} öffnen", submod.name)).clicked()
             {
                 self.tab = Tab::Submod(submod.id.clone());
             }
@@ -853,7 +850,7 @@ fn section_look(title: &str) -> (&'static str, Color32) {
 /// Release notes with their sections, points and pictures, see notes.rs.
 pub fn notes_view(ui: &mut Ui, images: &mut Images, text: &str) {
     if text.trim().is_empty() {
-        ui.label(RichText::new("Keine Hinweise zu dieser Version.").color(theme::dim()));
+        ui.label(RichText::new("Zu dieser Version gibt es keine Notizen.").color(theme::dim()));
         return;
     }
     let rich = |line: &str| {
@@ -958,6 +955,14 @@ mod tests {
         assert_eq!(text("0.5.7", Some("0.5.7")), Some("Installiert"));
         assert_eq!(text("0.5.6", Some("0.5.7")), None);
         assert_eq!(text("0.5.8", None), None);
+    }
+
+    #[test]
+    fn an_older_version_of_the_channel_is_no_update() {
+        let list = catalog(json!([entry("Y", "", "Y", &[("Stabil", "0.5.7", "2026-12-21")])]));
+        let installed = |version: &str| mods::Installed { version: version.into(), ..Default::default() };
+        assert_eq!(offer(&list[0].channels[0], &installed("0.5.6")), "Update 0.5.7");
+        assert_eq!(offer(&list[0].channels[0], &installed("0.5.8")), "Stabil 0.5.7");
     }
 
     #[test]

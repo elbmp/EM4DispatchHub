@@ -133,11 +133,11 @@ impl AdapterApp {
                 ui.spacing_mut().item_spacing.y = 10.0;
                 ui.label(RichText::new(format!("Zu {new} wechseln?")).size(17.0).family(theme::semibold()).color(theme::STRONG));
                 let running = if self.game_running { format!(" Das Spiel läuft noch, starte es danach mit {new} neu.") } else { String::new() };
-                let text = format!("Die laufende Sitzung gehört zu {old} und endet damit. Der Hub holt gleich einen neuen Code, gib ihn an alle weiter, die mitspielen.{running}");
+                let text = format!("Die laufende Sitzung mit {old} endet. Du bekommst einen neuen Code, den alle Mitspieler brauchen.{running}");
                 ui.add(egui::Label::new(RichText::new(text).size(13.5)).wrap());
                 ui.add_space(4.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let label = RichText::new("Wechseln, neuer Code").size(14.0).color(theme::ON_PRIMARY);
+                    let label = RichText::new("Wechseln").size(14.0).color(theme::ON_PRIMARY);
                     yes = ui.add(egui::Button::new(label).fill(theme::PRIMARY).min_size(vec2(170.0, 34.0))).clicked();
                     no = ui.add(egui::Button::new("Abbrechen").min_size(vec2(100.0, 34.0))).clicked();
                 });
@@ -165,7 +165,7 @@ impl AdapterApp {
             }
             let discord = ui.add(egui::Button::new(with_icon(icon::DISCORD, "Discord")).min_size(vec2(0.0, 32.0)));
             if discord.on_hover_text(DISCORD).clicked() && !shell_open(DISCORD) {
-                self.fail("Browser öffnen fehlgeschlagen".into());
+                self.fail("Der Browser lässt sich nicht öffnen".into());
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.start_button(ui);
@@ -191,7 +191,7 @@ impl AdapterApp {
         // The active mod's colour even on another mod's page.
         let palette = self.active_palette();
         let name = self.active_name();
-        let lock = self.start_lock().or_else(|| name.is_none().then_some("Erst eine Config wählen"));
+        let lock = self.start_lock().or_else(|| name.is_none().then_some("Erst eine Mod wählen"));
         let button = egui::Button::new("").fill(palette.accent()).stroke(Stroke::NONE).corner_radius(8).min_size(vec2(200.0, BAR_BUTTON));
         let response = ui.add_enabled(lock.is_none(), button).on_disabled_hover_text(lock.unwrap_or_default());
         let detail = if self.game_running { "läuft gerade".to_string() } else { name.map_or("keine Mod gewählt".into(), |n| format!("mit {n}")) };
@@ -221,8 +221,8 @@ impl AdapterApp {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 // Laid out from the right, so the arrow comes first.
                 let arrow = ui.add(egui::Button::new(RichText::new(icon::CARET_DOWN).size(14.0)).frame_when_inactive(false).min_size(vec2(30.0, BAR_BUTTON - 8.0)));
-                arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Alle Configs"));
-                let arrow = arrow.on_hover_text("Alle Configs");
+                arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Alle Mods"));
+                let arrow = arrow.on_hover_text("Alle Mods");
                 if arrow.clicked() {
                     // Another tool may have copied a mod folder meanwhile.
                     self.load_configs();
@@ -235,7 +235,7 @@ impl AdapterApp {
                     }
                 }
                 if pair.is_empty() {
-                    ui.label(RichText::new("Keine Config").color(theme::dim()));
+                    ui.label(RichText::new("Keine Mod gefunden").color(theme::dim()));
                 }
             });
         if let Some(path) = chosen {

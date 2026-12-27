@@ -66,7 +66,7 @@ const STEAM_VALIDATE: &str = "steam://validate/757210";
 /// Where the hub keeps logfile.txt of the last crash: the next game start overwrites the original.
 const CRASH_LOG: &str = "absturz-logfile.txt";
 const RECHECK: Duration = Duration::from_secs(15 * 60);
-const REPAIR_HINT: &str = "Prüft jede Datei neu, ohne gemerkte Hashes, und ersetzt, was abweicht.";
+const REPAIR_HINT: &str = "Prüft alle Dateien und ersetzt, was fehlt oder abweicht.";
 
 struct Config {
     api: String,
@@ -157,7 +157,7 @@ impl Tab {
             Tab::Dispatch => ("Leitstelle", "Spiel mit der Web-Leitstelle verbinden"),
             Tab::Submod(_) => ("Submods", "Installieren und aktuell halten"),
             Tab::Access => ("Zugänge", "Private Kanäle freischalten"),
-            Tab::News => ("Neuigkeiten", "Was sich in den Submods und im Hub geändert hat"),
+            Tab::News => ("Neuigkeiten", "Änderungen an Submods und Hub"),
             Tab::Game => ("Spiel", "Ordner, Config und Einstellungen von EM4"),
         }
     }
@@ -364,7 +364,7 @@ impl AdapterApp {
         if self.session.is_some() {
             Some("wird nach dem Trennen installiert")
         } else if self.job.is_some() {
-            Some("wird nach der Submod-Installation installiert")
+            Some("wird installiert, sobald der Submod fertig ist")
         } else {
             None
         }
@@ -623,19 +623,19 @@ impl AdapterApp {
         } else if sh.rejecting {
             (theme::BAD, "Lehnt die Spieldaten ab".into(), "Server lehnt Daten ab")
         } else if let Some(t) = &sh.last_sent {
-            (theme::GOOD, format!("Daten zuletzt {t} gesendet"), "")
+            (theme::GOOD, format!("Zuletzt um {t} gesendet"), "")
         } else {
             (theme::GOOD, "Noch keine Spieldaten".into(), "")
         };
         let round = match &sh.round_since {
-            Some(t) => (theme::GOOD, format!("Seit {t} in der Runde"), ""),
+            Some(t) => (theme::GOOD, format!("In der Runde seit {t}"), ""),
             None => (theme::WARN, "Wartet auf den Rundenstart".into(), "Wartet auf die Mod"),
         };
         let commands = if sh.unacked > 0 {
             let verb = if sh.unacked == 1 { "wartet" } else { "warten" };
             (theme::WARN, format!("{} {verb} auf Bestätigung", sh.unacked), "Befehle unbestätigt")
         } else if sh.round_since.is_none() {
-            (theme::WARN, "Bleiben auf dem Server".into(), "Befehle warten")
+            (theme::WARN, "Kommen an, sobald die Runde läuft".into(), "Befehle warten")
         } else if sh.delivered > 0 {
             (theme::GOOD, format!("{} ans Spiel übergeben", sh.delivered), "")
         } else {
@@ -740,16 +740,6 @@ impl AdapterApp {
     /// has no ground of its own.
     fn header(&mut self, ui: &mut Ui, rows: &[StatusRow; 4], over: bool) {
         Self::drag_window(ui);
-        let (color, text) = if self.session.is_none() {
-            (if over { theme::TEXT } else { theme::dim() }, "Getrennt")
-        } else if rows.iter().any(|r| r.0 == theme::BAD) {
-            (theme::BAD_TEXT, "Störung")
-        } else if rows[2].0 != theme::GOOD {
-            (theme::WARN_TEXT, "Wartet aufs Spiel")
-        } else {
-            (if rows.iter().all(|r| r.0 == theme::GOOD) { theme::GOOD_TEXT } else { theme::WARN_TEXT }, "Verbunden")
-        };
-        let wifi = if color == theme::GOOD_TEXT { icon::WIFI } else { icon::WIFI_OFF };
         let hub_update = self.update.lock().unwrap().as_ref().map(|r| r.version.clone());
         let (title, subtitle) = if over { ("", "") } else { self.tab.heading() };
         let bar = ui.max_rect();
@@ -775,17 +765,32 @@ impl AdapterApp {
                 ui.add_space(10.0);
                 ui.spacing_mut().item_spacing.x = 6.0;
                 // On a banner the text needs a ground, the picture may be bright there.
-                let fill = if over { theme::chrome().gamma_multiply(0.8) } else { Color32::TRANSPARENT };
-                let state = egui::Button::new(RichText::new(with_icon(wifi, text)).size(12.5).color(color)).fill(fill).stroke(Stroke::NONE);
-                ui.add(state.sense(egui::Sense::hover()).min_size(vec2(0.0, 28.0)));
+                let fill = if over { theme::chrome().gamma_multiply(0.85) } else { theme::card() };
+                let chip = |text: egui::text::LayoutJob| egui::Button::new(text).fill(fill).stroke(Stroke::new(1.0, theme::border())).corner_radius(15).min_size(vec2(0.0, 30.0));
+                let line = |glyph: &str, color: Color32, text: &str| {
+                    let mut job = egui::text::LayoutJob::default();
+                    for (part, size, color) in [(glyph, 15.0, color), (text, 12.5, theme::TEXT)] {
+                        let format = egui::TextFormat { font_id: egui::FontId::proportional(size), color, valign: Align::Center, ..Default::default() };
+                        job.append(part, if part == glyph { 0.0 } else { 7.0 }, format);
+                    }
+                    job
+                };
+                // The dispatch page says the same in its status card.
+                if self.tab != Tab::Dispatch {
+                    let (color, state, todo) = self.next_step(rows);
+                    let color = if color == theme::OFF { theme::dim() } else { color };
+                    let hover = format!("Leitstelle: {state}. {todo}\nKlicken öffnet die Seite.");
+                    if ui.add(chip(line(icon::HEADSET, color, &state))).on_hover_text(hover).clicked() {
+                        self.tab = Tab::Dispatch;
+                    }
+                }
                 if let Some(version) = hub_update {
                     let blocked = self.update_blocked();
                     let hover = match blocked {
                         Some(why) => format!("Version {version} ist geladen und {why}."),
                         None => format!("Version {version} installieren. Der Hub startet neu."),
                     };
-                    let label = RichText::new(with_icon(icon::DOWNLOAD, &format!("Hub {version}"))).size(12.5).color(theme::GOOD_TEXT);
-                    let button = egui::Button::new(label).min_size(vec2(0.0, 28.0));
+                    let button = chip(line(icon::DOWNLOAD, theme::WARN_TEXT, &format!("Hub-Update {version}")));
                     if ui.add_enabled(blocked.is_none(), button).on_hover_text(&hover).on_disabled_hover_text(&hover).clicked() {
                         self.apply_update(true);
                     }
@@ -800,7 +805,7 @@ impl AdapterApp {
             return;
         }
         if matches!(self.game_dir_state, Pick::Ok) && self.config.is_none() && !self.configs.is_empty() {
-            let text = with_icon(icon::WARN, "Welche Mod spielst du? Wähle sie unten neben dem Startknopf.");
+            let text = with_icon(icon::WARN, "Wähle unten neben dem Startknopf, welche Mod du spielst.");
             ui.add(egui::Label::new(RichText::new(text).color(theme::WARN_TEXT)).wrap());
             return;
         }
@@ -826,7 +831,7 @@ impl AdapterApp {
         let Some(s) = &mut self.settings else { return };
         let running = self.game_running;
         if running {
-            ui.label(RichText::new("Das Spiel schreibt die Datei beim Beenden neu, ändern geht erst danach.").color(theme::dim()));
+            ui.label(RichText::new("Ändern geht erst, wenn das Spiel beendet ist.").color(theme::dim()));
         }
         let changed = *s != stored;
         let (mut save, mut reset) = (false, false);
@@ -895,8 +900,8 @@ impl AdapterApp {
             }
             let open_crash = ui
                 .add_enabled(crashed_at.is_some(), egui::Button::new(with_icon(icon::WARN, "Letzter Absturz")))
-                .on_hover_text("Das Log des Spiels, das zuletzt abgestürzt ist. Läuft eine Sitzung, geht es ohne Namen und IP-Adressen auch an die Leitstelle.")
-                .on_disabled_hover_text("Noch kein Absturz. Stürzt das Spiel ab, während der Hub offen ist, hebt er das Log auf.");
+                .on_hover_text("Das Log des Spiels, das zuletzt abgestürzt ist. Während einer Sitzung geht es ohne Namen und IP-Adressen auch an den Betreiber der Leitstelle.")
+                .on_disabled_hover_text("Noch kein Absturz. Der Hub hebt das Log auf, wenn das Spiel abstürzt, während er offen ist.");
             if open_crash.clicked() {
                 shell_open(&crash.display().to_string());
             }
@@ -943,7 +948,7 @@ impl AdapterApp {
             None => no_exe,
             Some(info) if info.large_address => (theme::GOOD, "4-GB-Patch aktiv", "Das Spiel darf bis zu 4 GB Speicher nutzen."),
             Some(info) if info.steam_drm => {
-                (theme::WARN, "4-GB-Patch fehlt", "Steam-Fassung ohne Patch, das Spiel nutzt höchstens 2 GB Speicher.")
+                (theme::WARN, "4-GB-Patch fehlt", "Steam-Fassung ohne Patch. Das Spiel nutzt höchstens 2 GB Speicher.")
             }
             Some(_) => (theme::WARN, "4-GB-Patch fehlt", "Das Spiel nutzt höchstens 2 GB Speicher."),
         };
@@ -954,7 +959,7 @@ impl AdapterApp {
                 (theme::WARN, "GUI fehlt", "Das Spiel zeigt die Original-Oberfläche. In 2_GUI gui_installer_11.exe ausführen.")
             }
             Some(Gui::Partial) => {
-                (theme::WARN, "GUI unvollständig", "Einige Dateien sind nicht die des Installers. gui_installer_11.exe noch einmal ausführen.")
+                (theme::WARN, "GUI unvollständig", "Einige Dateien weichen vom Installer ab. In 2_GUI gui_installer_11.exe noch einmal ausführen.")
             }
         };
         let folder = Path::new(&self.game_dir).join(GUI_FOLDER).display().to_string();
@@ -1034,7 +1039,7 @@ impl AdapterApp {
         let note = if connected {
             "Zum Ändern erst trennen."
         } else if !self.ready() {
-            "Für einen Code braucht es Spielordner und Config."
+            "Für einen Code fehlt noch Spielordner oder Config."
         } else {
             return;
         };
@@ -1308,9 +1313,9 @@ impl eframe::App for AdapterApp {
                     ui.scope_builder(in_rect(left), |ui| {
                         egui::ScrollArea::vertical().id_salt("game_left").show(ui, |ui| {
                             card(ui, "Ordner und Config", |ui| self.paths(ui));
-                            card(ui, "Speicher-Patch und GUI", |ui| self.game_checks(ui));
+                            card(ui, "Speicher-Patch und AUBMP-GUI", |ui| self.game_checks(ui));
                             card(ui, "Spieldateien", |ui| self.steam_check(ui));
-                            card(ui, "Logs und Absturz", |ui| self.logs(ui));
+                            card(ui, "Logs", |ui| self.logs(ui));
                         });
                     });
                     ui.scope_builder(in_rect(right), |ui| {

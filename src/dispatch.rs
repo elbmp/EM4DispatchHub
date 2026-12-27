@@ -42,7 +42,7 @@ impl AdapterApp {
         let path = config.path.strip_prefix(&self.game_dir).unwrap_or(&config.path).display().to_string();
         text.text(left + vec2(0.0, 11.0), egui::Align2::LEFT_CENTER, path, egui::FontId::proportional(11.5), theme::dim());
         response.on_hover_text(format!(
-            "Mod-ID {}\nDie Leitstelle zeigt die Fahrzeuge dieser Mod, im Spiel muss dieselbe laufen. Wechseln kannst du unten neben dem Startknopf.",
+            "Mod-ID {}\nIm Spiel muss dieselbe Mod laufen, sonst passen die Fahrzeuge nicht. Wechseln kannst du unten neben dem Startknopf.",
             config.mod_id
         ));
     }
@@ -69,14 +69,14 @@ impl AdapterApp {
                 });
             let label = RichText::new(with_icon(icon::CONNECT, "Code anfordern")).size(15.0).color(theme::ON_PRIMARY);
             let request = egui::Button::new(label).fill(theme::PRIMARY).corner_radius(6).min_size(vec2(ui.available_width(), 46.0));
-            let hover = "Für einen Code braucht es Spielordner und Config.";
+            let hover = "Für einen Code fehlt noch Spielordner oder Config.";
             if ui.add_enabled(self.ready(), request).on_disabled_hover_text(hover).clicked() {
                 // the .cfg may have changed since the hub started; poll_wrong_mod skips this to keep its server
                 self.reload_config();
                 self.request_token(None);
             }
         });
-        let hint = "Mit dem Code verbindet sich die Leitstelle im Browser mit deinem Spiel. Setzt du eine PIN, können andere ohne sie nur zuschauen.";
+        let hint = "Der Code verbindet die Leitstelle im Browser mit deinem Spiel. Setzt du eine PIN, kann nur disponieren, wer sie kennt.";
         ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(theme::dim())).wrap());
     }
 
@@ -85,7 +85,7 @@ impl AdapterApp {
         // misread; other servers may compare as is.
         let legacy = self.session.as_ref().is_some_and(|s| matches!(s.api, Api::Legacy(_)));
         let code = if legacy { self.token.clone() } else { self.token.to_uppercase() };
-        let hover = "Klicken zum Kopieren";
+        let hover = "Klicken kopiert den Code";
         let gap = 8.0;
         let width = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(vec2(width, 72.0), egui::Sense::click());
@@ -115,7 +115,7 @@ impl AdapterApp {
             let (text, hover) = if self.pin.is_empty() {
                 ("Ohne PIN".to_string(), "Wer den Code kennt, darf disponieren.")
             } else {
-                (format!("PIN {}", self.pin), "Ohne diese PIN können andere nur zuschauen.")
+                (format!("PIN {}", self.pin), "Wer die PIN nicht kennt, kann nur zuschauen.")
             };
             ui.label(RichText::new(icon::LOCK).size(14.0).color(theme::dim()));
             ui.label(RichText::new(text).color(theme::TEXT)).on_hover_text(hover);
@@ -128,7 +128,7 @@ impl AdapterApp {
         let label = RichText::new(with_icon(icon::OPEN, "Leitstelle im Browser öffnen")).size(14.5).color(theme::ON_PRIMARY);
         let open = egui::Button::new(label).fill(theme::PRIMARY).corner_radius(6).min_size(vec2(width, 40.0));
         if ui.horizontal(|ui| ui.add(open)).inner.on_hover_text(&url).clicked() && !shell_open(&url) {
-            self.fail("Browser öffnen fehlgeschlagen".into());
+            self.fail("Der Browser lässt sich nicht öffnen".into());
         }
         let each = (width - 2.0 * gap) / 3.0;
         ui.horizontal(|ui| {
@@ -143,16 +143,16 @@ impl AdapterApp {
     }
 
     /// Where it stands in one line, and what the player does about it.
-    fn next_step(&self, rows: &[StatusRow; 4]) -> (Color32, String, String) {
+    pub fn next_step(&self, rows: &[StatusRow; 4]) -> (Color32, String, String) {
         let name = self.active_name().unwrap_or_else(|| "der Mod".into());
         if self.session.is_none() && !self.ready() {
-            return (theme::OFF, "Nicht verbunden".into(), "Mit Spielordner und Mod kannst du einen Code anfordern.".into());
+            return (theme::OFF, "Nicht verbunden".into(), "Es fehlt noch der Spielordner oder die Mod.".into());
         }
         if self.session.is_none() {
-            return (theme::OFF, "Nicht verbunden".into(), "Fordere oben einen Code an, danach startest du das Spiel.".into());
+            return (theme::OFF, "Nicht verbunden".into(), "Fordere einen Code an und starte dann das Spiel.".into());
         }
         if let Some(bad) = rows.iter().find(|r| r.0 == theme::BAD) {
-            return (theme::BAD, bad.3.into(), "Der Hub versucht es weiter, mehr steht im Log.".into());
+            return (theme::BAD, bad.3.into(), "Der Hub versucht es weiter. Mehr steht im Log.".into());
         }
         if !self.game_running {
             return (theme::WARN, "Jetzt das Spiel starten".into(), format!("Unten rechts, mit {name}."));
@@ -241,9 +241,9 @@ impl AdapterApp {
 
         let entries: Vec<&adapter::Entry> = sh.log.iter().filter(|e| self.log_view == LogView::Hub || bad(e.level)).collect();
         let empty = match self.log_view {
-            LogView::Game => sh.game_log.is_empty().then_some("Hier erscheint, was die Mod im Spiel meldet."),
+            LogView::Game => sh.game_log.is_empty().then_some("Hier steht, was die Mod aus dem Spiel meldet."),
             LogView::Problems => entries.is_empty().then_some("Keine Probleme."),
-            LogView::Hub => entries.is_empty().then_some("Hier steht, was der Hub tut."),
+            LogView::Hub => entries.is_empty().then_some("Hier steht, was der Hub gerade macht."),
         };
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 7, theme::field());
