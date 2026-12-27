@@ -594,9 +594,14 @@ impl AdapterApp {
         self.token.clear();
     }
 
-    fn dispatch_url(&self) -> Option<String> {
-        let config = self.config.as_ref().filter(|_| !self.token.is_empty())?;
-        Some(format!("{}frontend?session_token={}", config.api.replace("backend/api.php", ""), self.token))
+    /// With the code of the own session, if there is one; without it the page asks for one.
+    fn dispatch_url(&self) -> String {
+        let site = match &self.config {
+            Some(config) => config.api.replace("backend/api.php", ""),
+            None => mods::server().replace("backend/adapter.php/v1", ""),
+        };
+        let code = if self.token.is_empty() { String::new() } else { format!("?session_token={}", self.token) };
+        format!("{site}frontend{code}")
     }
 
     /// Starts `folder`, or without one the mod the dispatch config belongs to.

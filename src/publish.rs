@@ -382,10 +382,10 @@ fn upload(r: &Release, files: &[(String, u64, String)], status: &Mutex<Status>) 
     mods::post_json(&http, &format!("{}/mods/{}/versions", r.server, r.mod_id), auth, &body)?;
     let count = if missing.len() == 1 { "1 Datei".to_string() } else { format!("{} Dateien", missing.len()) };
     if r.draft {
-        return Ok(format!("{} {} liegt als Entwurf in {}. {count} hochgeladen. Freigeben geht in der Zentrale.", r.mod_name, r.version, r.channel));
+        return Ok(format!("{} {} liegt als Entwurf in {}. {count} hochgeladen. Freigeben geht in der Zentrale.", r.mod_name, r.version, mods::channel_label(&r.channel)));
     }
     let published = mods::post_json(&http, &format!("{}/mods/{}/versions/{}/publish", r.server, r.mod_id, r.version), auth, &json!({}))?;
-    let mut done = format!("{} {} ist in {} veröffentlicht. {count} hochgeladen.", r.mod_name, r.version, r.channel);
+    let mut done = format!("{} {} ist in {} veröffentlicht. {count} hochgeladen.", r.mod_name, r.version, mods::channel_label(&r.channel));
     // The server posts the changelog to Discord; the version is out even when that fails.
     if let Some(e) = published["discord_error"].as_str() {
         adapter::log_error(&format!("Discord-Meldung zu {} {} fehlgeschlagen: {e}", r.mod_id, r.version));
@@ -479,7 +479,7 @@ impl Page {
             base_folder: read_setting("PublishBase", "AUBMP"),
             base_label: read_setting("PublishBaseLabel", ""),
             mod_id: read_setting("PublishModId", "ELBMP"),
-            channel: read_setting("PublishChannel", "Test"),
+            channel: read_setting("PublishChannel", "Testing"),
             version: String::new(),
             suggested: String::new(),
             notes: String::new(),
@@ -637,20 +637,27 @@ impl Page {
         }
         let id = self.mod_id.trim();
         let all = mod_versions(self.releases(), id);
-        let channels = server_channels(self.releases(), id);
+        let channels = self.channels();
         if self.version == self.suggested {
             let named = self.checks.name.as_ref().and_then(|(_, release)| name_version(release));
             self.suggested = suggested_version(named, &all);
             self.version = self.suggested.clone();
         }
-        if !channels.is_empty() && !channels.iter().any(|(name, _)| *name == self.channel) {
+        if !channels.iter().any(|(name, _)| *name == self.channel) {
             // A private channel when the saved one is gone, so a mix-up doesn't go out to everyone.
             self.channel = channels.iter().find(|(_, public)| !public).unwrap_or(&channels[0]).0.clone();
         }
     }
 
     fn public(&self) -> bool {
-        server_channels(self.releases(), self.mod_id.trim()).iter().any(|(name, public)| *name == self.channel.trim() && *public)
+        self.channels().iter().any(|(name, public)| *name == self.channel && *public)
+    }
+
+    /// A mod the server doesn't know yet gets one of the usual two, private until the
+    /// Zentrale opens it.
+    fn channels(&self) -> Vec<(String, bool)> {
+        let channels = server_channels(self.releases(), self.mod_id.trim());
+        if channels.is_empty() { vec![("Stabil".into(), false), ("Testing".into(), false)] } else { channels }
     }
 
     fn check_list(&self) -> Vec<Check> {
@@ -834,6 +841,7 @@ impl Page {
 
     fn what(&mut self, ui: &mut Ui) {
         let before = (self.folder.clone(), self.base_folder.clone());
+        let mod_id = self.mod_id.clone();
         let folders = |ui: &mut Ui, id: &str, width: f32, value: &mut String, all: &[String]| {
             egui::ComboBox::from_id_salt(id).width(width).selected_text(value.as_str()).show_ui(ui, |ui| {
                 for f in all {
@@ -859,6 +867,9 @@ impl Page {
                 ui.end_row();
             });
         });
+        if self.mod_id != mod_id {
+            self.suggest();
+        }
         if self.folder != before.0 {
             self.target = default_target(&self.folder);
             self.dev_flag_ok = false;
@@ -928,24 +939,21 @@ impl Page {
 
     fn version_card(&mut self, ui: &mut Ui) {
         let id = self.mod_id.trim().to_string();
-        let channels = server_channels(self.releases(), &id);
+        let options: Vec<(String, String)> = self.channels().into_iter().map(|(name, public)| {
+            let label = mods::channel_label(&name);
+            let label = if public { label.to_string() } else { with_icon(icon::LOCK, label) };
+            (name, label)
+        }).collect();
         ui.horizontal(|ui| {
             let field = egui::TextEdit::singleline(&mut self.version).hint_text("0.4.2").font(egui::FontId::proportional(18.0)).margin(Margin::symmetric(10, 6));
             ui.add(field.desired_width(86.0)).on_hover_text("Versionsnummer");
-            if channels.is_empty() {
-                ui.add(egui::TextEdit::singleline(&mut self.channel).hint_text("Kanal, z. B. Test").margin(Margin::symmetric(10, 9)).desired_width(130.0))
-                    .on_hover_text("Den ersten Kanal legt das Hochladen privat an.");
-            } else {
-                let options: Vec<(String, String)> =
-                    channels.iter().map(|(name, public)| (name.clone(), if *public { name.clone() } else { with_icon(icon::LOCK, name) })).collect();
-                segments(ui, &mut self.channel, &options);
-            }
+            segments(ui, &mut self.channel, &options);
         });
         let who = if self.public() { "Öffentlich, jeder Hub bietet die Version an." } else { "Privat, nur für Tester mit Code oder Rolle." };
         small(ui, who);
         let date = |at: &str| at.get(..10).map(|d| format!("{}.{}.", &d[8..10], &d[5..7])).unwrap_or_default();
         let last: Vec<String> =
-            published(self.releases()).iter().filter(|p| p.mod_id == id).take(3).map(|p| format!("{} {} ({})", p.version, p.channel, date(&p.at))).collect();
+            published(self.releases()).iter().filter(|p| p.mod_id == id).take(3).map(|p| format!("{} {} ({})", p.version, mods::channel_label(&p.channel), date(&p.at))).collect();
         small(ui, &if last.is_empty() { "Noch keine Version veröffentlicht.".to_string() } else { format!("Zuletzt: {}", last.join(", ")) });
         let version = self.version.trim();
         let note = |ui: &mut Ui, text: String, color| ui.add(egui::Label::new(RichText::new(text).size(12.5).color(color)).wrap());
@@ -1010,7 +1018,7 @@ impl Page {
                 (Some(Ok(text)), _) => (icon::GOOD, theme::GOOD_TEXT, text.clone(), String::new()),
                 (Some(Err(e)), _) => (icon::BAD, theme::BAD_TEXT, e.clone(), "Ein neuer Versuch macht dort weiter, wo es aufgehört hat.".into()),
                 (None, Some(why)) => (icon::WARN, theme::WARN_TEXT, why.clone(), String::new()),
-                (None, None) => (icon::PACKAGE, theme::bright(), format!("{} {} in {}", self.mod_name(), self.version.trim(), self.channel.trim()), self.size()),
+                (None, None) => (icon::PACKAGE, theme::bright(), format!("{} {} in {}", self.mod_name(), self.version.trim(), mods::channel_label(&self.channel)), self.size()),
             };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if done {
@@ -1072,7 +1080,7 @@ impl Page {
             let title = format!("{} {} veröffentlichen?", self.mod_name(), self.version.trim());
             ui.label(RichText::new(title).size(17.0).family(theme::semibold()).color(theme::STRONG));
             let who = if self.public() { "ist öffentlich, jeder Hub bietet die Version sofort an" } else { "ist privat, Tester mit Code oder Rolle bekommen sie sofort" };
-            ui.add(egui::Label::new(RichText::new(format!("Der Kanal {} {who}.", self.channel.trim())).size(13.5)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("Der Kanal {} {who}.", mods::channel_label(&self.channel))).size(13.5)).wrap());
             small(ui, &self.size());
             if self.notes.trim().is_empty() {
                 ui.label(RichText::new("Die Änderungen sind noch leer.").size(13.0).color(theme::WARN_TEXT));
@@ -1148,6 +1156,24 @@ mod tests {
         assert_eq!(suggested_version(Some("0.6"), &all), "0.6");
         assert_eq!(suggested_version(Some("0.5.7"), &all), "0.5.9", "the working copy still carries the last release");
         assert_eq!(suggested_version(None, &[]), "");
+    }
+
+    #[test]
+    fn a_new_mod_gets_the_usual_channels_and_starts_private() {
+        let mut page = Page::new(false);
+        page.access = Some(Ok(Access { auth: Auth::Login("x".into()), releases: json!({ "channels": [
+            { "mod_id": "Sub", "name": "Stabil", "public": true, "versions": [] },
+        ]}) }));
+        (page.mod_id, page.channel) = ("Neu".into(), "Weg".into());
+        page.suggest();
+        assert!(!page.public());
+        let labels: Vec<_> = page.channels().iter().map(|(name, _)| mods::channel_label(name).to_string()).collect();
+        assert_eq!(labels, ["Stable", "Beta"]);
+        page.mod_id = "Sub".into();
+        page.channel = "Testing".into();
+        page.suggest();
+        assert_eq!(page.channel, "Stabil", "the only channel the mod has");
+        assert!(page.public());
     }
 
     #[test]
