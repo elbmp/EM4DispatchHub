@@ -26,6 +26,7 @@ Links stehen die Seiten: Leitstelle, eine Seite je Submod, Zugänge, Neuigkeiten
 - **Leitstelle:** optional eine PIN eintragen und "Code anfordern" drücken, ab dann läuft die Verbindung. Ein Klick auf den Code kopiert ihn, der Link lässt sich kopieren oder direkt im Browser öffnen. Darunter steht der Weg der Daten vom Server über Spiel und Mod bis zu den Befehlen, samt dem nächsten Schritt. Das Log zeigt die Meldungen des Hubs, nur die Probleme oder die rohen Zeilen aus der `logfile.txt` des Spiels.
 - **Submod:** Beschreibung, installieren, aktualisieren, reparieren, spielen, Kanal wählen und die Änderungen aller Versionen.
 - **Zugänge:** private Kanäle per Code oder Discord freischalten.
+- **Neuigkeiten:** was sich in den Submods und im Hub geändert hat, nach Monaten und filterbar.
 - **Spiel:** Spielordner, Config, Grafik und Ton, Steam-Prüfung, Logs.
 
 Unten neben "Spiel starten" steht, welche Mod gerade gilt. Ein Klick wechselt zu der anderen, hinter dem Pfeil stehen alle Mods mit einer Leitstellen-Config. Der Wechsel stellt Leitstelle und Spielstart zusammen um. Läuft eine Sitzung, fragt der Hub vorher nach und holt danach einen neuen Code. "Spiel starten" startet `Em4.exe` (bei der Deluxe-Version `Em4Deluxe.exe`) mit dieser Mod.
@@ -68,7 +69,7 @@ cargo test
 cargo run
 ```
 
-`src/adapter.rs` enthält Logdatei, Sync-Datei und die Abfragen an den Server, `src/main.rs` das Fenster (egui), `src/dispatch.rs` die Seite Leitstelle, `src/submod.rs` alles aus dem Katalog und `src/switch.rs` den Wechsel der Mod. Bilder und Logo von Elbstadt liegen in `assets/elbstadt` und lassen sich dort austauschen. Ein Tag `v*` baut die Exe und hängt sie an ein Release, mit SHA-256 in den Release-Notes. Ist das Secret `VT_API_KEY` gesetzt (API-Schlüssel eines VirusTotal-Kontos), lädt der Workflow die Exe vorher zu VirusTotal hoch und verlinkt das Ergebnis.
+`src/adapter.rs` enthält Logdatei, Sync-Datei und die Abfragen an den Server, `src/main.rs` das Fenster (egui), `src/dispatch.rs` die Seite Leitstelle, `src/submod.rs` alles aus dem Katalog und `src/switch.rs` den Wechsel der Mod. Bilder und Logo von Elbstadt liegen in `assets/elbstadt` und lassen sich dort austauschen. Ein Tag `v*` baut die Exe und hängt sie an ein Release, mit SHA-256 in den Release-Notes. Was sich geändert hat, steht vorher unter der Versionsnummer in `CHANGELOG.md`, auf Deutsch und für Spieler geschrieben. Hub, GitHub und Discord zeigen diesen Abschnitt; fehlt er, bricht der Build ab. Ist das Secret `VT_API_KEY` gesetzt (API-Schlüssel eines VirusTotal-Kontos), lädt der Workflow die Exe vorher zu VirusTotal hoch und verlinkt das Ergebnis.
 
 Zum Bauen braucht es `rc.exe` aus dem Windows SDK, das der Exe ihr Symbol gibt (`assets/logo.ico`, Vorlage `assets/logo.svg`).
 

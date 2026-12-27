@@ -135,8 +135,6 @@ pub mod icon {
     pub const INFO: &str = "\u{E06C}";
     pub const WARN: &str = "\u{E4E0}";
     pub const BAD: &str = "\u{E4E4}";
-    pub const WIFI: &str = "\u{E4EA}";
-    pub const WIFI_OFF: &str = "\u{E4F2}";
     pub const MINIMIZE: &str = "\u{E32A}";
     pub const CLOSE: &str = "\u{E4F6}";
     pub const MONITOR: &str = "\u{E32E}";
@@ -165,6 +163,12 @@ pub mod icon {
     pub const LOCK: &str = "\u{E308}";
     pub const ARROW_DOWN: &str = "\u{E03E}";
     pub const PICTURE: &str = "\u{E2CA}";
+    pub const SPARKLE: &str = "\u{E6A2}";
+    pub const BUG: &str = "\u{E5F4}";
+    pub const TRUCK: &str = "\u{E574}";
+    pub const AIRCRAFT: &str = "\u{E5D6}";
+    pub const MAP: &str = "\u{E31A}";
+    pub const SIREN: &str = "\u{E9B8}";
 }
 
 pub fn with_icon(icon: &str, text: &str) -> String {

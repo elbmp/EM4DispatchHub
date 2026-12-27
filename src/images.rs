@@ -18,14 +18,14 @@ const MAX_SIDE: u32 = 1600;
 /// "builtin:<name>". Swap a file in assets/elbstadt to change it.
 const BUILTIN: [(&str, &[u8]); 8] = [
     ("builtin:hub", include_bytes!("../assets/logo.png")),
-    // The submod's multiplayer loading screen (UI/Game/Loading/bg_multiplayer.dds).
-    ("builtin:background", include_bytes!("../assets/background.png")),
+    // Renders of the mod's own map and vehicles, as is the banner.
+    ("builtin:background", include_bytes!("../assets/background.jpg")),
     ("builtin:banner", include_bytes!("../assets/elbstadt/banner.jpg")),
     ("builtin:logo", include_bytes!("../assets/elbstadt/logo.png")),
     ("builtin:icon", include_bytes!("../assets/elbstadt/icon.png")),
-    ("builtin:station", include_bytes!("../assets/elbstadt/station.png")),
-    ("builtin:truck", include_bytes!("../assets/elbstadt/truck.png")),
-    ("builtin:helicopter", include_bytes!("../assets/elbstadt/helicopter.png")),
+    ("builtin:bridge", include_bytes!("../assets/elbstadt/bridge.jpg")),
+    ("builtin:station", include_bytes!("../assets/elbstadt/station.jpg")),
+    ("builtin:harbour", include_bytes!("../assets/elbstadt/harbour.jpg")),
 ];
 
 #[derive(Clone)]

@@ -14,9 +14,41 @@ pub struct Submod {
     pub channels: Vec<Channel>,
 }
 
-/// One entry of the news page: where it comes from, the release, and whether it's newer
-/// than what runs here.
-type News = (String, Release, bool);
+/// One entry of the news page; without a submod it is about the hub itself.
+struct News {
+    submod: Option<Rc<Submod>>,
+    release: Release,
+    mark: Option<Mark>,
+}
+
+impl News {
+    fn source(&self) -> &str {
+        self.submod.as_ref().map_or("Hub", |s| &s.name)
+    }
+
+    fn key(&self) -> String {
+        format!("{} {}", self.source(), self.release.version)
+    }
+}
+
+/// What the channel has instead of the installed version; after a switch from Test to
+/// Stabil that can be an older one.
+fn offer(channel: &Channel, installed: &mods::Installed) -> String {
+    let what = if update::newer(&channel.version, &installed.version) { "Update" } else { &channel.name };
+    format!("{what} {}", channel.version)
+}
+
+/// How a release stands to what is installed.
+type Mark = (&'static str, Color32);
+
+fn mark(release: &str, installed: Option<&str>) -> Option<Mark> {
+    match installed? {
+        // By number, not by place in the history: builds from other channels sit in between.
+        i if update::newer(release, i) => Some(("Neu", theme::WARN_TEXT)),
+        i if i == release => Some(("Installiert", theme::GOOD_TEXT)),
+        _ => None,
+    }
+}
 
 fn submods(catalog: &mods::Catalog) -> Vec<Rc<Submod>> {
     let mut list: Vec<Submod> = Vec::new();
@@ -110,7 +142,7 @@ impl AdapterApp {
                 let names: Vec<String> = opened.iter().map(|(_, channel, name)| format!("{name}, {channel}")).collect();
                 self.code_note = Some((true, format!("Freigeschaltet: {}", names.join("; "))));
             } else if self.code_note.is_none() {
-                self.code_note = Some((true, "Der Code gilt, du hattest den Kanal schon.".into()));
+                self.code_note = Some((true, "Den Kanal zu diesem Code hattest du schon.".into()));
             }
         }
         match mods::current_verdict(catalog.login, catalog.sent_with.as_deref(), self.login.as_deref()) {
@@ -186,20 +218,20 @@ impl AdapterApp {
         self.installed.get(&submod.channel(&self.picks)?.folder)
     }
 
-    /// The line under a submod's name in the side bar, and whether it asks for attention.
-    pub fn submod_state(&self, submod: &Submod) -> (String, bool) {
-        let Some(channel) = submod.channel(&self.picks) else { return (String::new(), false) };
+    /// The mark under a submod's name in the side bar: icon, text, colour, and the state in
+    /// words for screen readers.
+    pub fn submod_state(&self, submod: &Submod) -> (&'static str, String, Color32, String) {
+        let Some(channel) = submod.channel(&self.picks) else { return (icon::INFO, "Unbekannt".into(), theme::dim(), "unbekannt".into()) };
         match self.installed(submod) {
-            _ if self.job.as_ref().is_some_and(|(id, _)| *id == submod.id) => ("Wird installiert".into(), true),
-            None => ("Nicht installiert".into(), false),
-            Some(i) if i.version != channel.version => (format!("Update auf {}", channel.version), true),
-            Some(i) => (format!("{}, aktuell", i.version), false),
+            _ if self.job.as_ref().is_some_and(|(id, _)| *id == submod.id) => {
+                (icon::DOWNLOAD, "Wird installiert".into(), theme::bright(), "wird installiert".into())
+            }
+            None => (icon::DOWNLOAD, "Nicht installiert".into(), theme::dim(), "nicht installiert".into()),
+            Some(i) if i.version != channel.version => {
+                (icon::DOWNLOAD, offer(channel, i), theme::WARN_TEXT, format!("{} installiert, {}", i.version, offer(channel, i)))
+            }
+            Some(i) => (icon::CHECK, i.version.clone(), theme::GOOD_TEXT, format!("{}, aktuell", i.version)),
         }
-    }
-
-    /// By number, not by place in the history: builds from other channels sit in between.
-    fn release_is_new(&self, submod: &Submod, release: &Release) -> bool {
-        self.installed(submod).is_some_and(|i| update::newer(&release.version, &i.version))
     }
 
     fn start_job(&mut self, submod: &Submod, channel: &Channel, trust: bool) {
@@ -216,13 +248,13 @@ impl AdapterApp {
     /// Why installing is not possible right now, if it isn't.
     fn submod_lock(&self, channel: &Channel) -> Option<String> {
         if self.session.is_some() {
-            Some("Während einer Leitstellen-Sitzung gesperrt. Erst trennen.".into())
+            Some("Erst die Leitstelle trennen.".into())
         } else if self.game_running {
             Some("Erst das Spiel beenden.".into())
         } else if !matches!(self.game_dir_state, Pick::Ok) {
             Some("Erst den Spielordner auf der Seite Spiel wählen.".into())
         } else if !self.mods_dir().join(&channel.base_folder).is_dir() {
-            Some(format!("{} fehlt. Nötig ist {} {}.", channel.base_folder, channel.base_folder, channel.base_label))
+            Some(format!("Erst {} {} installieren, es fehlt im Ordner Mods.", channel.base_folder, channel.base_label))
         } else {
             None
         }
@@ -230,11 +262,11 @@ impl AdapterApp {
 
     /// While the list is empty: what the server said, instead of a page.
     pub fn no_submods(&mut self, ui: &mut Ui) {
-        card(ui, "Liste vom Server", |ui| {
+        card(ui, "Submods", |ui| {
             let text = match &self.catalog_state {
-                None => "Frage den Server nach Versionen.".to_string(),
+                None => "Die Liste wird geladen.".to_string(),
                 Some(Err(e)) => format!("Server nicht erreichbar: {e}"),
-                Some(Ok(())) => "Auf dem Server liegt noch keine Version.".into(),
+                Some(Ok(())) => "Auf dem Server liegt noch kein Submod.".into(),
             };
             ui.add(egui::Label::new(RichText::new(text).color(theme::dim())).wrap());
             let busy = self.catalog_busy.load(Ordering::SeqCst);
@@ -296,7 +328,7 @@ impl AdapterApp {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
         let clear = theme::chrome().gamma_multiply(0.0);
         if let Some(picture) = &picture {
-            cover(ui, rect, picture, (1.0, 0.3));
+            cover(ui, rect, picture, (1.0, 0.3), 0.0);
             shade(ui, rect, true, &[(0.0, theme::chrome()), (0.34, theme::chrome().gamma_multiply(0.76)), (0.68, clear)]);
             shade(ui, rect, false, &[(0.0, theme::chrome().gamma_multiply(0.45)), (0.2, clear), (0.55, clear), (1.0, theme::bg())]);
         } else {
@@ -310,7 +342,7 @@ impl AdapterApp {
                 let share = if j.total > 0 { j.done as f32 / j.total as f32 } else { 0.0 };
                 let detail = match j.phase.as_str() {
                     _ if j.total == 0 => j.phase.clone(),
-                    "Prüfe Dateien" => format!("{}: {} von {}", j.phase, j.done, j.total),
+                    "Dateien prüfen" => format!("{}: {} von {}", j.phase, j.done, j.total),
                     _ => format!("{}: {:.0} von {:.0} MB", j.phase, j.done as f64 / 1048576.0, j.total as f64 / 1048576.0),
                 };
                 ui.add(theme::progress(share, detail).desired_height(22.0).desired_width(inner.width().min(560.0)));
@@ -357,30 +389,20 @@ impl AdapterApp {
 
     fn version_line(&self, ui: &mut Ui, channel: &Channel, installed: Option<&mods::Installed>) {
         let size = format!("{:.0} MB", channel.download_bytes as f64 / 1048576.0);
-        let parts: Vec<(String, bool)> = match installed {
-            None => vec![("Nicht installiert. Neueste Version ist ".into(), false), (channel.version.clone(), true), (format!(", {size}."), false)],
+        let (version, state, color, more) = match installed {
+            None => (&channel.version, "Nicht installiert".to_string(), theme::TEXT, size),
             Some(i) if i.version != channel.version => {
-                let behind = match channel.behind(&i.version) {
-                    Some(1) => ", eine Version weiter".to_string(),
-                    Some(n) => format!(", {n} Versionen weiter"),
-                    None => String::new(),
-                };
-                vec![
-                    ("Installiert ist ".into(), false),
-                    (i.version.clone(), true),
-                    (", neu ist ".into(), false),
-                    (channel.version.clone(), true),
-                    (format!("{behind}. Höchstens {size}."), false),
-                ]
+                let behind = channel.behind(&i.version).filter(|n| *n > 1).map(|n| format!("{n} Versionen zurück, "));
+                (&i.version, offer(channel, i), theme::WARN_TEXT, format!("{}höchstens {size}", behind.unwrap_or_default()))
             }
-            Some(i) => vec![("Installiert ist ".into(), false), (i.version.clone(), true), (", das ist aktuell.".into(), false)],
+            Some(i) => (&i.version, "Aktuell".into(), theme::GOOD_TEXT, String::new()),
         };
-        let mut job = egui::text::LayoutJob::default();
-        for (text, strong) in parts {
-            let (family, color) = if strong { (theme::bold(), theme::STRONG) } else { (egui::FontFamily::Proportional, theme::TEXT) };
-            job.append(&text, 0.0, egui::TextFormat { font_id: egui::FontId::new(14.0, family), color, ..Default::default() });
+        ui.label(RichText::new(format!("Version {version}")).size(14.0).family(theme::semibold()).color(theme::STRONG));
+        let mark = pill(ui.painter(), ui.available_rect_before_wrap().left_center(), egui::Align2::LEFT_CENTER, &state, color);
+        ui.allocate_rect(mark, egui::Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &state));
+        if !more.is_empty() {
+            ui.label(RichText::new(more).size(12.5).color(theme::TEXT));
         }
-        ui.label(job);
     }
 
     fn channel_switch(&mut self, ui: &mut Ui, submod: &Submod, channel: &Channel) {
@@ -426,7 +448,7 @@ impl AdapterApp {
         if installed {
             let button = if update { quiet(with_icon(icon::PLAY, "Spielen")) } else { big(with_icon(icon::PLAY, "Spielen"), theme::on_accent(), theme::accent()) };
             let lock = self.start_lock();
-            let hover = format!("Startet das Spiel mit {} und stellt die Leitstelle darauf um.", submod.name);
+            let hover = format!("Startet das Spiel mit {0} und stellt die Leitstelle auf {0} um.", submod.name);
             if ui.add_enabled(lock.is_none(), button).on_hover_text(hover).on_disabled_hover_text(lock.unwrap_or_default()).clicked() {
                 let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 match self.configs.iter().find(|c| c.folder.eq_ignore_ascii_case(&folder)).map(|c| c.path.clone()) {
@@ -442,7 +464,7 @@ impl AdapterApp {
                 _ => icon::OPEN,
             };
             if ui.add(quiet(with_icon(glyph, label))).on_hover_text(url).clicked() && !shell_open(url) {
-                self.fail("Browser öffnen fehlgeschlagen".into());
+                self.fail("Der Browser lässt sich nicht öffnen".into());
             }
         }
         if installed {
@@ -456,7 +478,7 @@ impl AdapterApp {
             }
         }
         let busy = self.catalog_busy.load(Ordering::SeqCst) || self.update_busy.load(Ordering::SeqCst);
-        let hover = format!("Nach Updates suchen, für alle Submods und den Hub. Zuletzt geprüft {}.", self.checked.1);
+        let hover = format!("Nach Updates für Submods und Hub suchen. Zuletzt um {}.", self.checked.1);
         if ui.add_enabled(!busy, quiet(icon::REFRESH.into())).on_hover_text(&hover).on_disabled_hover_text("Suche läuft").clicked() {
             self.check_updates();
         }
@@ -476,16 +498,18 @@ impl AdapterApp {
         if !pictures.is_empty() {
             ui.add_space(4.0);
             let gap = 10.0;
-            let each = (ui.available_width() - gap * (pictures.len() as f32 - 1.0)) / pictures.len() as f32;
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (each * 0.66).min(170.0)), egui::Sense::hover());
-            for (i, picture) in pictures.iter().enumerate() {
-                let left = rect.left() + i as f32 * (each + gap);
-                let slot = egui::Rect::from_min_size(egui::pos2(left, rect.top()), vec2(each, rect.height()));
-                ui.painter().rect_filled(slot, 7, theme::card());
-                let inside = slot.shrink(8.0);
-                let size = picture.size_vec2();
-                let scale = (inside.width() / size.x).min(inside.height() / size.y);
-                egui::Image::from_texture((picture.id(), size)).paint_at(ui, egui::Rect::from_center_size(slot.center(), size * scale));
+            // An odd one out leads at full width, the others share a row.
+            let (lead, pair) = pictures.split_at(pictures.len() % 2);
+            for (row, shape) in [(lead, 0.46), (pair, 0.62)] {
+                if row.is_empty() {
+                    continue;
+                }
+                let each = (ui.available_width() - gap * (row.len() as f32 - 1.0)) / row.len() as f32;
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (each * shape).min(300.0)), egui::Sense::hover());
+                for (i, picture) in row.iter().enumerate() {
+                    let left = rect.left() + i as f32 * (each + gap);
+                    cover(ui, egui::Rect::from_min_size(egui::pos2(left, rect.top()), vec2(each, rect.height())), picture, (0.5, 0.6), 7.0);
+                }
             }
         }
         if about.features.is_empty() {
@@ -537,8 +561,8 @@ impl AdapterApp {
                 if !release.from.is_empty() {
                     add(&release.from, theme::dim());
                 }
-                if self.release_is_new(submod, release) {
-                    add("Neu", theme::bright());
+                if let Some((text, color)) = mark(&release.version, self.installed(submod).map(|i| i.version.as_str())) {
+                    pill(painter, rect.right_center(), egui::Align2::RIGHT_CENTER, text, color);
                 }
                 if head.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.open_release = Some(if shown { String::new() } else { key(release) });
@@ -553,7 +577,7 @@ impl AdapterApp {
 
     /// Testers get a code for a private channel; it stays in the registry.
     pub fn access(&mut self, ui: &mut Ui) {
-        ui.add(egui::Label::new("Ein Code schaltet einen privaten Kanal frei. Der Submod steht danach links in der Liste.").wrap());
+        ui.add(egui::Label::new("Ein Code schaltet einen privaten Kanal frei. Neue Submods stehen danach links in der Liste.").wrap());
         let mut submit = false;
         ui.horizontal(|ui| {
             let field = egui::TextEdit::singleline(&mut self.code_input)
@@ -645,113 +669,218 @@ impl AdapterApp {
         }
     }
 
-    /// Releases of every submod and the hub in one list, newest first.
+    /// Releases of every submod and the hub in one list, newest first. A version without
+    /// notes is no news.
     fn news(&self) -> Vec<News> {
         let mut list: Vec<News> = Vec::new();
         for submod in &self.submods {
             let history = submod.channel(&self.picks).map(|c| c.history.as_slice()).unwrap_or_default();
-            list.extend(history.iter().map(|r| (submod.name.clone(), r.clone(), self.release_is_new(submod, r))));
+            let installed = self.installed(submod).map(|i| i.version.as_str());
+            list.extend(history.iter().map(|r| News { submod: Some(submod.clone()), release: r.clone(), mark: mark(&r.version, installed) }));
         }
-        for r in self.hub_news.lock().unwrap().iter() {
-            let newer = update::newer(&r.version, env!("CARGO_PKG_VERSION"));
-            list.push(("Hub".into(), r.clone(), newer));
-        }
+        let hub = self.hub_news.lock().unwrap();
+        list.extend(hub.iter().map(|r| News { submod: None, release: r.clone(), mark: mark(&r.version, Some(env!("CARGO_PKG_VERSION"))) }));
+        list.retain(|n| !n.release.notes.trim().is_empty());
         // GitHub and the mod server both write ISO dates, so the text sorts by time.
-        list.sort_by(|a, b| b.1.published_at.cmp(&a.1.published_at));
+        list.sort_by(|a, b| b.release.published_at.cmp(&a.release.published_at));
         list
     }
 
     pub fn unread_news(&self) -> bool {
-        let submods = self.submods.iter().filter_map(|s| s.channel(&self.picks)?.history.first());
-        submods.chain(self.hub_news.lock().unwrap().first()).any(|r| r.published_at > self.news_seen)
+        self.news().first().is_some_and(|n| n.release.published_at > self.news_seen)
     }
 
     pub fn news_page(&mut self, ui: &mut Ui, list_rect: egui::Rect, body_rect: egui::Rect) {
-        let news = self.news();
-        if let Some(first) = news.first().filter(|n| n.1.published_at > self.news_seen) {
-            self.news_seen = first.1.published_at.clone();
+        let mut news = self.news();
+        if let Some(first) = news.first().filter(|n| n.release.published_at > self.news_seen) {
+            self.news_seen = first.release.published_at.clone();
             write_setting(REG_NEWS_SEEN, &self.news_seen);
         }
-        let key = |n: &News| format!("{} {}", n.0, n.1.version);
-        let pick = self.news_pick.clone().filter(|k| news.iter().any(|n| key(n) == *k));
-        let pick = pick.or_else(|| news.first().map(key));
+        let mut sources: Vec<String> = Vec::new();
+        for n in &news {
+            if !sources.iter().any(|s| s == n.source()) {
+                sources.push(n.source().to_string());
+            }
+        }
+        // A filter for a source that is gone would leave an empty page without a way back.
+        self.news_filter = self.news_filter.take().filter(|f| sources.contains(f));
+        if let Some(filter) = &self.news_filter {
+            news.retain(|n| n.source() == filter);
+        }
+        let pick = self.news_pick.clone().filter(|k| news.iter().any(|n| n.key() == *k));
+        let pick = pick.or_else(|| news.first().map(News::key));
         ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
-            card(ui, "Versionen", |ui| {
+            panel(ui, |ui| {
                 if news.is_empty() {
                     ui.label(RichText::new("Noch nichts geladen.").color(theme::dim()));
+                    return;
                 }
-                egui::ScrollArea::vertical().id_salt("news_list").auto_shrink([false, true]).show(ui, |ui| {
+                if sources.len() > 1 {
+                    self.news_filters(ui, &sources);
+                }
+                egui::ScrollArea::vertical().id_salt(("news_list", &self.news_filter)).auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    let mut month = None;
                     for n in &news {
-                        let on = pick.as_deref() == Some(key(n).as_str());
-                        let (rect, item) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::click());
-                        item.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, key(n)));
-                        let painter = ui.painter();
-                        if on || item.hovered() || item.has_focus() {
-                            painter.rect_filled(rect, 6, if on { theme::button() } else { theme::boxed() });
+                        let this = german_month(&n.release.published_at);
+                        if this != month {
+                            if month.is_some() {
+                                ui.add_space(8.0);
+                            }
+                            ui.label(RichText::new(this.clone().unwrap_or_default()).size(12.0).family(theme::semibold()).color(theme::dim()));
+                            month = this;
                         }
-                        let left = rect.left_top() + vec2(10.0, 7.0);
-                        let version = painter.text(left, egui::Align2::LEFT_TOP, &n.1.version, egui::FontId::new(13.5, theme::semibold()), theme::STRONG);
-                        let tag_color = if n.0 == "Hub" { theme::dim() } else { theme::bright() };
-                        let mut tag = painter.text(version.right_top() + vec2(7.0, 2.0), egui::Align2::LEFT_TOP, &n.0, egui::FontId::proportional(11.0), tag_color);
-                        if !n.1.from.is_empty() {
-                            tag = painter.text(tag.right_top() + vec2(7.0, 0.0), egui::Align2::LEFT_TOP, &n.1.from, egui::FontId::proportional(11.0), theme::dim());
-                        }
-                        if n.2 {
-                            painter.text(tag.right_top() + vec2(7.0, 0.0), egui::Align2::LEFT_TOP, "Neu", egui::FontId::new(11.0, theme::bold()), theme::STRONG);
-                        }
-                        let date = german_date(&n.1.published_at).unwrap_or_default();
-                        painter.text(left + vec2(0.0, 18.0), egui::Align2::LEFT_TOP, date, egui::FontId::proportional(11.5), theme::dim());
-                        if item.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            self.news_pick = Some(key(n));
+                        if self.news_row(ui, n, pick.as_deref() == Some(n.key().as_str())) {
+                            self.news_pick = Some(n.key());
                         }
                     }
                 });
             });
         });
-        let Some(open) = news.iter().find(|n| Some(key(n)) == pick) else { return };
-        ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-            card(ui, &key(open), |ui| {
-                egui::ScrollArea::vertical().id_salt(("news_body", key(open))).auto_shrink([false, true]).show(ui, |ui| {
-                    if let Some(date) = german_date(&open.1.published_at) {
-                        let from = Some(&open.1.from).filter(|f| !f.is_empty()).map(|f| format!(", aus {f}"));
-                        ui.label(RichText::new(format!("{date}{}", from.unwrap_or_default())).color(theme::dim()));
-                    }
-                    notes_view(ui, &mut self.images, &open.1.notes);
-                });
+        let Some(open) = news.iter().find(|n| Some(n.key()) == pick) else { return };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| panel(ui, |ui| self.news_body(ui, open)));
+    }
+
+    fn news_filters(&mut self, ui: &mut Ui, sources: &[String]) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for source in std::iter::once(None).chain(sources.iter().map(Some)) {
+                let on = self.news_filter.as_ref() == source;
+                let color = if on { theme::ON_PRIMARY } else { theme::TEXT };
+                let button = egui::Button::selectable(on, RichText::new(source.map_or("Alle", |s| s)).size(12.5).color(color))
+                    .fill(if on { theme::PRIMARY } else { theme::button() })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(14)
+                    .min_size(vec2(0.0, 28.0));
+                if ui.add(button).clicked() {
+                    self.news_filter = source.cloned();
+                }
+            }
+        });
+    }
+
+    fn news_icon(&mut self, ui: &Ui, rect: egui::Rect, news: &News) {
+        let picture = match &news.submod {
+            Some(submod) => self.submod_icon(submod),
+            None => self.images.get("builtin:hub").ready(),
+        };
+        tile(ui, rect, picture.as_ref(), news.source());
+    }
+
+    fn news_row(&mut self, ui: &mut Ui, news: &News, on: bool) -> bool {
+        let (rect, item) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), egui::Sense::click());
+        item.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, news.key()));
+        if on || item.hovered() || item.has_focus() {
+            ui.painter().rect_filled(rect, 7, if on { theme::button() } else { theme::boxed() });
+        }
+        self.news_icon(ui, egui::Rect::from_center_size(rect.left_center() + vec2(25.0, 0.0), Vec2::splat(30.0)), news);
+        let painter = ui.painter().with_clip_rect(rect.shrink(4.0));
+        let left = rect.left_center() + vec2(50.0, 0.0);
+        painter.text(left - vec2(0.0, 9.0), egui::Align2::LEFT_CENTER, news.key(), egui::FontId::new(13.5, theme::semibold()), theme::STRONG);
+        painter.text(left + vec2(0.0, 9.0), egui::Align2::LEFT_CENTER, news_date(&news.release), egui::FontId::proportional(11.5), theme::dim());
+        if let Some((text, color)) = news.mark {
+            pill(&painter, rect.right_center() - vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, text, color);
+        }
+        item.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    }
+
+    fn news_body(&mut self, ui: &mut Ui, news: &News) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), egui::Sense::hover());
+        self.news_icon(ui, egui::Rect::from_min_size(rect.min, Vec2::splat(48.0)), news);
+        let left = rect.left_center() + vec2(62.0, 0.0);
+        let title = egui::Rect::from_min_max(egui::pos2(left.x, rect.top()), rect.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(title).layout(Layout::right_to_left(Align::Center)), |ui| {
+            if let Some(submod) = &news.submod
+                && ui.button(format!("{} öffnen", submod.name)).clicked()
+            {
+                self.tab = Tab::Submod(submod.id.clone());
+            }
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(1.0);
+                ui.add(egui::Label::new(RichText::new(news.key()).size(20.0).family(theme::bold()).color(theme::STRONG)).truncate());
+                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), egui::Sense::hover());
+                let date = ui.painter().text(line.left_center(), egui::Align2::LEFT_CENTER, news_date(&news.release), egui::FontId::proportional(12.5), theme::dim());
+                if let Some((text, color)) = news.mark {
+                    pill(ui.painter(), date.right_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, text, color);
+                }
             });
         });
+        ui.separator();
+        egui::ScrollArea::vertical().id_salt(("news_body", news.key())).auto_shrink([false, true]).show(ui, |ui| {
+            // Longer lines are hard to follow in a wide window.
+            ui.set_max_width(ui.available_width().min(720.0));
+            notes_view(ui, &mut self.images, &news.release.notes);
+        });
+    }
+}
+
+fn news_date(release: &Release) -> String {
+    let date = german_date(&release.published_at).unwrap_or_default();
+    if release.from.is_empty() { date } else { format!("{date}, {}", release.from) }
+}
+
+/// Icon and colour of a section in the notes, by the words Elbstadt and the hub use.
+fn section_look(title: &str) -> (&'static str, Color32) {
+    let title = title.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| title.contains(w));
+    if has(&["behoben", "fehler"]) {
+        (icon::BUG, theme::GOOD_TEXT)
+    } else if has(&["verbessert", "geändert"]) {
+        (icon::WRENCH, theme::LINK)
+    } else if has(&["fahrzeug"]) {
+        (icon::TRUCK, theme::bright())
+    } else if has(&["wache"]) {
+        (icon::BUILDINGS, theme::bright())
+    } else if has(&["karte"]) {
+        (icon::MAP, theme::bright())
+    } else if has(&["luftrettung"]) {
+        (icon::AIRCRAFT, theme::bright())
+    } else if has(&["leitstelle"]) {
+        (icon::HEADSET, theme::bright())
+    } else if has(&["einsatz", "einsätze", "feuerwehr", "rettungsdienst"]) {
+        (icon::SIREN, theme::bright())
+    } else if has(&["neu"]) {
+        (icon::SPARKLE, theme::bright())
+    } else {
+        (icon::INFO, theme::bright())
     }
 }
 
 /// Release notes with their sections, points and pictures, see notes.rs.
 pub fn notes_view(ui: &mut Ui, images: &mut Images, text: &str) {
     if text.trim().is_empty() {
-        ui.label(RichText::new("Keine Hinweise zu dieser Version.").color(theme::dim()));
+        ui.label(RichText::new("Zu dieser Version gibt es keine Notizen.").color(theme::dim()));
         return;
     }
     let rich = |line: &str| {
         let mut job = egui::text::LayoutJob::default();
         for (part, bold) in notes::spans(line) {
             let (family, color) = if bold { (theme::semibold(), theme::STRONG) } else { (egui::FontFamily::Proportional, theme::TEXT) };
-            job.append(part, 0.0, egui::TextFormat { font_id: egui::FontId::new(13.0, family), color, ..Default::default() });
+            job.append(part, 0.0, egui::TextFormat { font_id: egui::FontId::new(13.5, family), color, line_height: Some(20.0), ..Default::default() });
         }
         egui::Label::new(job).wrap()
     };
     ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.spacing_mut().item_spacing.y = 8.0;
         for (n, block) in notes::parse(text).into_iter().enumerate() {
             match block {
                 notes::Block::Heading(title) => {
                     if n > 0 {
-                        ui.add_space(6.0);
+                        ui.add_space(12.0);
                     }
-                    ui.label(RichText::new(title).family(theme::semibold()).color(theme::STRONG));
+                    let (glyph, color) = section_look(&title);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(RichText::new(glyph).size(17.0).color(color));
+                        ui.add(egui::Label::new(RichText::new(title).size(15.0).family(theme::semibold()).color(theme::STRONG)).wrap());
+                    });
                 }
                 notes::Block::Point(line) => {
                     ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 7.0;
-                        ui.label(RichText::new("•").color(theme::bright()));
+                        ui.spacing_mut().item_spacing.x = 9.0;
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("•").line_height(Some(20.0)).color(theme::dim()));
                         ui.vertical(|ui| ui.add(rich(&line)));
                     });
                 }
@@ -817,6 +946,23 @@ mod tests {
         assert_eq!(names, ["Elbstadt", "Hafen Mod", "Nordstadt"], "the renamed id is gone, unnamed mods show their folder");
         assert_eq!(list[0].about.logo, "builtin:logo");
         assert_eq!(list[1].about, About::default(), "Elbstadt's brand is only for Elbstadt");
+    }
+
+    #[test]
+    fn a_release_is_marked_against_the_installed_version() {
+        let text = |release, installed| mark(release, installed).map(|m| m.0);
+        assert_eq!(text("0.5.8", Some("0.5.7")), Some("Neu"));
+        assert_eq!(text("0.5.7", Some("0.5.7")), Some("Installiert"));
+        assert_eq!(text("0.5.6", Some("0.5.7")), None);
+        assert_eq!(text("0.5.8", None), None);
+    }
+
+    #[test]
+    fn an_older_version_of_the_channel_is_no_update() {
+        let list = catalog(json!([entry("Y", "", "Y", &[("Stabil", "0.5.7", "2026-12-21")])]));
+        let installed = |version: &str| mods::Installed { version: version.into(), ..Default::default() };
+        assert_eq!(offer(&list[0].channels[0], &installed("0.5.6")), "Update 0.5.7");
+        assert_eq!(offer(&list[0].channels[0], &installed("0.5.8")), "Stabil 0.5.7");
     }
 
     #[test]
