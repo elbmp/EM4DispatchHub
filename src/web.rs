@@ -260,7 +260,8 @@ impl eframe::App for WebApp {
         });
         window::edges(&ctx, frame);
         // Coming back to the window lands on the title bar; typing is meant for the page.
-        if ctx.input(|i| i.focused && i.pointer.any_released() || i.events.contains(&egui::Event::WindowFocused(true))) {
+        // Not while the button is down: losing the focus then would end a drag of the window.
+        if ctx.input(|i| !i.pointer.any_down() && (i.focused && i.pointer.any_released() || i.events.contains(&egui::Event::WindowFocused(true)))) {
             let _ = self.view.focus();
         }
     }
