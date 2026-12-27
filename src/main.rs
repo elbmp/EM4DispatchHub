@@ -33,8 +33,8 @@ const REG_CONFIG: &str = "HubConfigPath";
 /// AUBMP's own EmLst.exe keeps its config here. The hub used to write it too, which pointed
 /// EmLst at the submod's config, so it is only read to take over a player's old choice.
 const REG_EMLST_CONFIG: &str = "SelectedConfigPath";
-/// The submod's mod ids, today's and the one before its renaming.
-const SUBMOD_IDS: [&str; 2] = ["AUBPlus", "AUBMP_Hypax_Submod"];
+/// The submod's mod ids, today's and the ones before its renamings.
+const SUBMOD_IDS: [&str; 3] = ["MNAMP", "AUBPlus", "AUBMP_Hypax_Submod"];
 const REG_MOD_CODES: &str = "ModAccessCodes";
 const REG_MOD_CHANNEL: &str = "ModChannel";
 const REG_NEWS_SEEN: &str = "NewsSeen";
@@ -48,7 +48,8 @@ const BACKGROUND: &[u8] = include_bytes!("../assets/background.png");
 const EM4P: &str = "https://github.com/annabelsandford/em4_mem_patch";
 // Swap in a new invite here when this one expires.
 const DISCORD: &str = "https://discord.gg/GwDf2mdtpY";
-const SUBMOD_FOLDER: &str = "AUBPlus";
+/// The second one until the update that moves it.
+const SUBMOD_FOLDERS: [&str; 2] = ["MNAMP", "AUBPlus"];
 /// AUBMP ships its interface installer and deinstaller here.
 const GUI_FOLDER: &str = r"Mods\AUBMP\2_GUI";
 // From steamapps\appmanifest_757210.acf and the game's steam_appid.txt.
@@ -150,9 +151,9 @@ impl Tab {
     fn heading(self) -> (&'static str, &'static str) {
         match self {
             Tab::Dispatch => ("Leitstelle", "Spiel mit der Web-Leitstelle verbinden"),
-            Tab::Submod => ("Submod", "Auenburg+ installieren und aktuell halten"),
+            Tab::Submod => ("Submod", "Münsterach installieren und aktuell halten"),
             Tab::Game => ("Spiel", "Ordner, Config und Einstellungen von EM4"),
-            Tab::News => ("Neuigkeiten", "Was sich in Auenburg+ und im Hub geändert hat"),
+            Tab::News => ("Neuigkeiten", "Was sich in Münsterach und im Hub geändert hat"),
         }
     }
 }
@@ -215,7 +216,7 @@ struct AdapterApp {
     installed_checked: Option<Instant>,
     /// The hub's own releases from GitHub; the submod's come with the catalog.
     hub_news: Arc<Mutex<Vec<mods::Release>>>,
-    /// "Auenburg+ 0.3.0" or "Hub 2.6.6", the entry open on the news page.
+    /// "Münsterach 0.5.8" or "Hub 2.6.6", the entry open on the news page.
     news_pick: Option<String>,
     /// Date of the newest entry the news page has shown, for the dot in the rail.
     news_seen: String,
@@ -802,14 +803,16 @@ impl AdapterApp {
             None
         };
 
-        let submod = Path::new(&self.game_dir).join("Mods").join(SUBMOD_FOLDER);
-        let why = busy.clone().or_else(|| (!submod.is_dir()).then(|| format!("{SUBMOD_FOLDER} ist nicht installiert.")));
+        let mods_dir = Path::new(&self.game_dir).join("Mods");
+        let installed = SUBMOD_FOLDERS.into_iter().find(|f| mods_dir.join(f).is_dir());
+        let submod = installed.unwrap_or(SUBMOD_FOLDERS[0]);
+        let why = busy.clone().or_else(|| installed.is_none().then(|| format!("{submod} ist nicht installiert.")));
         let start = ui
             .add_enabled(why.is_none() && !self.job_running(), egui::Button::new(with_icon(icon::PLAY, "Submod starten")))
-            .on_hover_text(format!("Startet {SUBMOD_FOLDER}, auch wenn die Leitstellen-Config auf einen anderen Mod-Ordner zeigt."))
+            .on_hover_text(format!("Startet {submod}, auch wenn die Leitstellen-Config auf einen anderen Mod-Ordner zeigt."))
             .on_disabled_hover_text(why.unwrap_or_else(|| "Der Submod wird gerade installiert.".into()));
         if start.clicked() {
-            self.run_game(Some(SUBMOD_FOLDER));
+            self.run_game(Some(submod));
         }
 
         let channel = self.selected_channel();
@@ -1020,11 +1023,11 @@ impl AdapterApp {
 
     /// The channels of the first mod in the catalog. shortcut: one mod only, the server
     /// knows just the submod today; list them side by side once there is a second.
-    /// The submod's old mod id sorts before AUBPlus and may keep channels, so it's skipped.
+    /// The submod's old mod ids sort before MNAMP and may keep channels, so they're skipped.
     fn channels(&self) -> Vec<mods::Channel> {
         let catalog = self.catalog.lock().unwrap();
         let Some(Ok(catalog)) = catalog.as_ref() else { return Vec::new() };
-        let current: Vec<_> = catalog.channels.iter().filter(|c| !mods::renamed_away(&c.folder)).collect();
+        let current: Vec<_> = catalog.channels.iter().filter(|c| !mods::renamed_away(&c.folder, &catalog.channels)).collect();
         let first = current.first().map(|c| c.mod_id.clone()).unwrap_or_default();
         current.into_iter().filter(|c| c.mod_id == first).cloned().collect()
     }
@@ -1400,7 +1403,7 @@ impl AdapterApp {
     /// Submod and hub releases in one list, newest first.
     fn news(&self) -> Vec<News> {
         let submod = self.selected_channel().map(|c| c.history).unwrap_or_default();
-        let mut list: Vec<News> = submod.into_iter().map(|r| (self.release_is_new(&r), r)).map(|(new, r)| ("Auenburg+", r, new)).collect();
+        let mut list: Vec<News> = submod.into_iter().map(|r| (self.release_is_new(&r), r)).map(|(new, r)| ("Münsterach", r, new)).collect();
         for r in self.hub_news.lock().unwrap().iter() {
             let newer = update::newer(&r.version, env!("CARGO_PKG_VERSION"));
             list.push(("Hub", r.clone(), newer));
@@ -2091,7 +2094,7 @@ mod tests {
             std::fs::write(&file, config).unwrap();
             file
         };
-        let (aubmp, submod, wip) = (put("AUBMP", "AUBMP"), put("AUBPlus", "AUBPlus"), put("AUBPlus WIP", "AUBPlus"));
+        let (aubmp, submod, wip) = (put("AUBMP", "AUBMP"), put("MNAMP", "MNAMP"), put("MNAMP WIP", "MNAMP"));
         let other = put("Other", "Other");
 
         assert_eq!(emlst_config(&submod, &mods), Some(aubmp.clone()));
@@ -2100,7 +2103,7 @@ mod tests {
         assert_eq!(emlst_config(&other, &mods), None, "the player's own choice");
 
         let sync = |id: &str| game.join(format!("mods/{id}/LST.sync"));
-        let mut others = other_syncs(&game, &game.join(r"Mods\aubplus\LST.sync"));
+        let mut others = other_syncs(&game, &game.join(r"Mods\mnamp\LST.sync"));
         others.sort();
         assert_eq!(others, [sync("AUBMP"), sync("Other")]);
         std::fs::remove_dir_all(&game).unwrap();

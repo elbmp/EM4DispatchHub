@@ -385,7 +385,7 @@ pub enum Api {
 }
 
 /// The mods AUBLst serves through adapter API v2; every other mod stays on v1.
-const V2_MODS: [&str; 1] = ["AUBPlus"];
+const V2_MODS: [&str; 2] = ["MNAMP", "AUBPlus"];
 
 /// api.php actions and their v1 paths, as in AUBLst's backend/adapter-api.yaml.
 const ROUTES: [(&str, &str); 6] = [

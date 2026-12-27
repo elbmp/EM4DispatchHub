@@ -35,9 +35,10 @@ pub const LOCAL_ONLY: &[&str] = &[
     // EM4's editor/debug mode copies loaded models to <model>.__em4debug_<pid>_<n>.v3o.
     "**/*.__em4debug_*",
 ];
-/// Mod folders that got a new name, (old, new). An update moves the player's copy over,
-/// so only what changed is loaded.
-const RENAMED: &[(&str, &str)] = &[("AUBMP Hypax Submod", "AUBPlus")];
+/// Mod folders that got a new name, (old, new), the latest old name first. An update moves
+/// the player's copy over, so only what changed is loaded.
+const RENAMED: &[(&str, &str)] =
+    &[("AUBPlus", "MNAMP"), ("AUBMP Hypax Submod", "MNAMP"), ("AUBMP Hypax Submod", "AUBPlus")];
 /// Inside a backup folder the hub made, so pruning never touches backups of the mod's own scripts.
 const BACKUP_MARK: &str = "aublst-hub-backup.txt";
 const TEMP_SUFFIX: &str = ".aublst-tmp";
@@ -288,9 +289,10 @@ pub fn installed_in(mods_dir: &Path, folder: &str) -> Option<Installed> {
     installed(&mods_dir.join(folder)).or_else(|| installed(&old_folder(mods_dir, folder)?))
 }
 
-/// A catalog entry still pointing at a folder name the mod gave up.
-pub fn renamed_away(folder: &str) -> bool {
-    RENAMED.iter().any(|(old, _)| old.eq_ignore_ascii_case(folder))
+/// A catalog entry still pointing at a folder name the mod gave up. Only once the catalog
+/// also has the new name: until its first version is out, players keep the old entry.
+pub fn renamed_away(folder: &str, channels: &[Channel]) -> bool {
+    RENAMED.iter().any(|(old, new)| old.eq_ignore_ascii_case(folder) && channels.iter().any(|c| c.folder.eq_ignore_ascii_case(new)))
 }
 
 /// Only a folder the hub installed (with MARKER): the author's own copies stay put.
@@ -323,9 +325,11 @@ pub fn move_renamed(mods_dir: &Path, folder: &str) -> Result<(), String> {
 pub fn moved_path(path: &Path) -> Option<PathBuf> {
     let parts: Vec<_> = path.components().collect();
     let at = parts.iter().rposition(|c| c.as_os_str().eq_ignore_ascii_case("Mods"))? + 1;
-    let (_, new) = RENAMED.iter().find(|(old, _)| parts.get(at).is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(old)))?;
-    let moved: PathBuf = parts.iter().enumerate().map(|(i, c)| if i == at { std::ffi::OsStr::new(new) } else { c.as_os_str() }).collect();
-    (!path.exists() && moved.exists()).then_some(moved)
+    let names = RENAMED.iter().filter(|(old, _)| parts.get(at).is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(old)));
+    let mut moved = names.map(|(_, new)| -> PathBuf {
+        parts.iter().enumerate().map(|(i, c)| if i == at { std::ffi::OsStr::new(new) } else { c.as_os_str() }).collect()
+    });
+    if path.exists() { None } else { moved.find(|m| m.exists()) }
 }
 
 // ------------------------------------------------------------------ plan and apply
@@ -556,7 +560,7 @@ pub fn post_json(http: &ureq::Agent, url: &str, auth: Option<(&str, &str)>, body
     Ok(value)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Channel {
     pub mod_id: String,
     pub mod_name: String,
@@ -1034,7 +1038,6 @@ mod tests {
         assert_eq!(installed_in(&mods, "AUBPlus"), None);
         put(&mods, &format!("AUBMP Hypax Submod/{MARKER}"), r#"{"version":"0.1.9"}"#);
         assert_eq!(installed_in(&mods, "AUBPlus").map(|i| i.version).as_deref(), Some("0.1.9"), "the update is offered before the move");
-        assert!(renamed_away("aubmp hypax submod") && !renamed_away("AUBPlus"));
         move_renamed(&mods, "aubplus").unwrap();
         assert_eq!(read(&mods, "aubplus/4_LST/AUBMP.cfg").as_deref(), Some("{}"));
         assert!(!mods.join("AUBMP Hypax Submod").exists());
@@ -1047,6 +1050,32 @@ mod tests {
         move_renamed(&mods, "AUBPlus").unwrap();
         assert!(mods.join("AUBMP Hypax Submod").is_dir());
         fs::remove_dir_all(mods.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_latest_old_folder_moves_to_mnamp() {
+        let mods = temp("mnamp").join("Mods");
+        for (folder, version) in [("AUBPlus", "0.5.7"), ("AUBMP Hypax Submod", "0.1.9")] {
+            put(&mods, &format!("{folder}/{MARKER}"), &format!(r#"{{"version":"{version}"}}"#));
+            put(&mods, &format!("{folder}/4_LST/AUBMP.cfg"), version);
+        }
+        assert_eq!(installed_in(&mods, "MNAMP").map(|i| i.version).as_deref(), Some("0.5.7"));
+        move_renamed(&mods, "MNAMP").unwrap();
+        assert_eq!(read(&mods, "MNAMP/4_LST/AUBMP.cfg").as_deref(), Some("0.5.7"));
+        assert!(!mods.join("AUBPlus").exists() && mods.join("AUBMP Hypax Submod").is_dir());
+        assert_eq!(moved_path(&mods.join(r"AUBPlus\4_LST\AUBMP.cfg")), Some(mods.join(r"MNAMP\4_LST\AUBMP.cfg")));
+        fs::remove_dir_all(mods.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_old_channel_stays_until_the_new_name_is_in_the_catalog() {
+        let list = |folders: &[&str]| -> Vec<Channel> { folders.iter().map(|f| Channel { folder: f.to_string(), ..Default::default() }).collect() };
+        let shown = |folders: &[&str]| -> Vec<String> {
+            let all = list(folders);
+            all.iter().filter(|c| !renamed_away(&c.folder, &all)).map(|c| c.folder.clone()).collect()
+        };
+        assert_eq!(shown(&["AUBMP Hypax Submod", "AUBPlus"]), ["AUBPlus"]);
+        assert_eq!(shown(&["AUBMP Hypax Submod", "AUBPlus", "MNAMP"]), ["MNAMP"]);
     }
 
     #[cfg(windows)]

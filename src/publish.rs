@@ -20,7 +20,7 @@ use crate::{REG_GAME_DIR, adapter, cred, discord, notes, read_setting, theme, wi
 /// Players' saves and the dispatch config with their own server_path stay theirs.
 const KEEP: &[&str] = &["Save/**", "4_LST/*.cfg"];
 const CRED_TARGET: &str = "AUBLst Hub/Betreiberschluessel";
-/// The Auenburg+ developer switch; a release with it on shows debug commands to players.
+/// The Münsterach developer switch; a release with it on shows debug commands to players.
 const DEV_FLAG_FILE: &str = "Scripts/Game/Command/FOXBFEINIT.script";
 
 #[derive(Debug, Default)]
@@ -155,7 +155,7 @@ fn ship_release_info(d: &mut Delta, mod_dir: &Path, copy: &Path, cache: &mut Has
     Ok(())
 }
 
-/// The version players read in the name, "Auenburg+ V0.4.1" gives "0.4.1".
+/// The version players read in the name, "Münsterach V0.4.1" gives "0.4.1".
 fn name_version(name: &str) -> Option<&str> {
     name.split_whitespace().find_map(|w| w.strip_prefix(['V', 'v']).filter(|v| v.starts_with(|c: char| c.is_ascii_digit())))
 }
@@ -459,14 +459,14 @@ struct PublishApp {
 impl PublishApp {
     fn new() -> Self {
         let game_dir = read_setting(REG_GAME_DIR, "");
-        let folder = read_setting("PublishFolder", "AUBPlus WIP");
+        let folder = read_setting("PublishFolder", "MNAMP WIP");
         let mut app = PublishApp {
             folders: Vec::new(),
             target: read_setting("PublishTarget", &default_target(&folder)),
             folder,
             base_folder: read_setting("PublishBase", "AUBMP"),
             base_label: read_setting("PublishBaseLabel", ""),
-            mod_id: read_setting("PublishModId", "AUBPlus"),
+            mod_id: read_setting("PublishModId", "MNAMP"),
             channel: read_setting("PublishChannel", "Test"),
             version: String::new(),
             notes: String::new(),
@@ -1138,12 +1138,12 @@ mod tests {
             let bytes: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
             fs::write(root.join("e4mod.info"), bytes).unwrap();
         };
-        info("Auenburg+ V0.4.1 WIP");
-        assert_eq!(release_name(&root), Some(("Auenburg+ V0.4.1 WIP".into(), "Auenburg+ V0.4.1".into())));
-        assert_eq!(name_version("Auenburg+ V0.4.1"), Some("0.4.1"));
+        info("Münsterach V0.4.1 WIP");
+        assert_eq!(release_name(&root), Some(("Münsterach V0.4.1 WIP".into(), "Münsterach V0.4.1".into())));
+        assert_eq!(name_version("Münsterach V0.4.1"), Some("0.4.1"));
         assert_eq!(name_version("Wache Vier"), None);
-        info("Auenburg+ V0.4.1");
-        assert_eq!(release_name(&root), Some(("Auenburg+ V0.4.1".into(), "Auenburg+ V0.4.1".into())));
+        info("Münsterach V0.4.1");
+        assert_eq!(release_name(&root), Some(("Münsterach V0.4.1".into(), "Münsterach V0.4.1".into())));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1155,7 +1155,7 @@ mod tests {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         let utf16 = |text: &str| -> Vec<u8> { [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect() };
-        let original = utf16("<e4mod>\n    <mod name=\"Auenburg+ V0.4.1 WIP\" author=\"hypax\"/>\n</e4mod>");
+        let original = utf16("<e4mod>\n    <mod name=\"Münsterach V0.4.1 WIP\" author=\"hypax\"/>\n</e4mod>");
         fs::write(root.join("Sub/e4mod.info"), &original).unwrap();
         fs::write(root.join("Sub/a.txt"), "a").unwrap();
         fs::create_dir_all(root.join("Sub/old")).unwrap();
@@ -1169,7 +1169,7 @@ mod tests {
 
         assert_eq!(fs::read(root.join("Sub/e4mod.info")).unwrap(), original, "the author's file is untouched");
         let shipped = fs::read(&copy).unwrap();
-        assert_eq!(shipped, utf16("<e4mod>\n    <mod name=\"Auenburg+ V0.4.1\" author=\"hypax\"/>\n</e4mod>"));
+        assert_eq!(shipped, utf16("<e4mod>\n    <mod name=\"Münsterach V0.4.1\" author=\"hypax\"/>\n</e4mod>"));
         let up: Vec<_> = d.upload.iter().filter(|u| u.0 == "e4mod.info").collect();
         assert_eq!(up.len(), 1);
         assert_ne!(up[0].2, before);
