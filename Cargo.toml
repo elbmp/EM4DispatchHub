@@ -4,7 +4,7 @@ version = "2.11.2"
 edition = "2024"
 
 [[bin]]
-name = "EMLstHub"
+name = "EM4DispatchHub"
 path = "src/main.rs"
 
 [dependencies]

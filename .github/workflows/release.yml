@@ -26,7 +26,7 @@ jobs:
         uses: crazy-max/ghaction-virustotal@v5
         with:
           vt_api_key: ${{ env.VT_API_KEY }}
-          files: target/release/EMLstHub.exe
+          files: target/release/EM4DispatchHub.exe
           request_rate: 4
       # The hub's news page shows everything above "## Download prüfen" (update.rs).
       - name: Release notes
@@ -37,15 +37,15 @@ jobs:
           $range = if ($prev) { "$prev..$tag" } else { $tag }
           $log = @(git log $range --no-merges --format='- %s' | Where-Object { $_ -notmatch '^- Release ' })
           $log -join "`n" | Set-Content changelog.md -Encoding utf8 -NoNewline
-          $hash = (Get-FileHash target/release/EMLstHub.exe -Algorithm SHA256).Hash.ToLower()
-          $notes = $log + @('', '## Download prüfen', '', "SHA-256 von ``EMLstHub.exe``: ``$hash``")
+          $hash = (Get-FileHash target/release/EM4DispatchHub.exe -Algorithm SHA256).Hash.ToLower()
+          $notes = $log + @('', '## Download prüfen', '', "SHA-256 von ``EM4DispatchHub.exe``: ``$hash``")
           if ($env:VT_API_KEY) {
             $notes += '', "Virenscan: [Ergebnis auf VirusTotal](https://www.virustotal.com/gui/file/$hash)"
           }
           $notes | Set-Content release-notes.md -Encoding utf8
       - uses: softprops/action-gh-release@v3
         with:
-          files: target/release/EMLstHub.exe
+          files: target/release/EM4DispatchHub.exe
           body_path: release-notes.md
       # Posts to the news channel once the release is up; without the secret nothing is posted.
       # "[no discord]" in the message of the tagged commit skips the post.
@@ -59,7 +59,7 @@ jobs:
           if (-not $log) { $log = '' }
           if ($log.Length -gt 3900) { $log = $log.Substring(0, 3900) }
           $embed = @{
-            title = "EMLstHub $($tag.TrimStart('v'))"
+            title = "EM4 Dispatch Hub $($tag.TrimStart('v'))"
             url = "https://github.com/${{ github.repository }}/releases/tag/$tag"
             description = "**Changelog**`n$log"
             color = 0xC8102E

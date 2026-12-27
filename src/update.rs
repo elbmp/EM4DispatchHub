@@ -13,9 +13,9 @@ use crate::mods::Release;
 
 const LATEST: &str = "https://api.github.com/repos/itshypax/AUBLstAdapter/releases/latest";
 const RELEASES: &str = "https://api.github.com/repos/itshypax/AUBLstAdapter/releases?per_page=10";
-pub const EXE_NAME: &str = "EMLstHub.exe";
+pub const EXE_NAME: &str = "EM4DispatchHub.exe";
 /// Names the hub had before; a self-update keeps the file name, so the new version renames itself.
-const OLD_NAMES: [&str; 4] = ["AUBPlusHub.exe", "AUBLstHub.exe", "AUBLstAdapter.exe", "emlst-adapter.exe"];
+const OLD_NAMES: [&str; 5] = ["EMLstHub.exe", "AUBPlusHub.exe", "AUBLstHub.exe", "AUBLstAdapter.exe", "emlst-adapter.exe"];
 
 #[derive(Clone)]
 pub struct Ready {
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&exe).unwrap(), "new");
 
         assert_eq!(renamed(&exe), Some(dir.join(EXE_NAME)));
-        for old in ["AUBPlusHub.exe", "aublsthub.exe"] {
+        for old in ["EMLstHub.exe", "AUBPlusHub.exe", "aublsthub.exe", "emlst-adapter.exe"] {
             assert_eq!(renamed(&dir.join(old)), Some(dir.join(EXE_NAME)));
         }
         assert_eq!(renamed(&dir.join("Mein Hub.exe")), None);

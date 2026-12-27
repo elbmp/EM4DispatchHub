@@ -1,14 +1,14 @@
-# EMLstHub
+# EM4 Dispatch Hub
 
 Läuft auf dem Rechner mit Emergency 4 und verbindet das Spiel mit einer [AUBLst](https://github.com/itshypax/AUBLst)-Leitstelle. Der Adapter liest, was die Mod in die `logfile.txt` des Spiels schreibt (Fahrzeuge, Einsätze, Krankenhäuser, Funkmeldungen), schickt es an den Server und schreibt die Befehle der Leitstelle in die Sync-Datei, die die Mod liest.
 
-Eine einzelne `EMLstHub.exe`, ohne .NET und ohne Installation. Bis v2.11.2 hieß sie `AUBPlusHub.exe`, bis v2.5.0 `AUBLstHub.exe`, bis v1.6.1 `AUBLstAdapter.exe`, bis v1.3.0 `emlst-adapter.exe`. Liegt sie noch unter einem dieser Namen, benennt sie sich beim Start selbst um, außer neben ihr liegt schon eine `EMLstHub.exe`.
+Eine einzelne `EM4DispatchHub.exe`, ohne .NET und ohne Installation. Bis v2.11.2 hieß sie `AUBPlusHub.exe`, bis v2.5.0 `AUBLstHub.exe`, bis v1.6.1 `AUBLstAdapter.exe`, bis v1.3.0 `emlst-adapter.exe`. Liegt sie noch unter einem dieser Namen, benennt sie sich beim Start selbst um, außer neben ihr liegt schon eine `EM4DispatchHub.exe`.
 
 Der Hub installiert und aktualisiert auch den Submod Elbstadt (bis 0.5.7 "Auenburg+", bis 0.1.9 "AUBMP Hypax Submod"). Sein Ordner heißt jetzt `Mods\ELBMP`. Ein vom Hub installierter alter Ordner wird beim ersten Update dorthin umbenannt, geladen wird nur, was sich geändert hat.
 
 ## Mit der eigenen Mod ausliefern
 
-1. `EMLstHub.exe` aus dem [neuesten Release](../../releases/latest) laden.
+1. `EM4DispatchHub.exe` aus dem [neuesten Release](../../releases/latest) laden.
 2. `example_config.cfg` als `config.cfg` neben die Exe legen und ausfüllen:
    - `mod_id` (oben und in `request_data`): die ID, unter der das Kartenbild der Mod beim Server liegt.
    - `map_bounds`: bei einer vollen Freeplay-Karte so lassen.
@@ -46,6 +46,6 @@ cargo run
 
 `src/adapter.rs` enthält Logdatei, Sync-Datei und die Abfragen an den Server, `src/main.rs` das Fenster (egui). Ein Tag `v*` baut die Exe und hängt sie an ein Release, mit SHA-256 in den Release-Notes. Ist das Secret `VT_API_KEY` gesetzt (API-Schlüssel eines VirusTotal-Kontos), lädt der Workflow die Exe vorher zu VirusTotal hoch und verlinkt das Ergebnis.
 
-Zum Bauen braucht es `rc.exe` aus dem Windows SDK, das der Exe das AUBLst-Symbol gibt.
+Zum Bauen braucht es `rc.exe` aus dem Windows SDK, das der Exe ihr Symbol gibt (`assets/logo.ico`, Vorlage `assets/logo.svg`).
 
 Hervorgegangen aus dem C#-Adapter [Floko122/EMLstAdapter](https://github.com/Floko122/EMLstAdapter), Lizenz Apache 2.0. Die Icons sind [Phosphor Icons](https://phosphoricons.com) (MIT, siehe `assets/Phosphor-LICENSE.txt`).

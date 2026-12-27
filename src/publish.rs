@@ -1,4 +1,4 @@
-//! `EMLstHub.exe --publish`: a small window of its own for the mod author. It checks the
+//! `EM4DispatchHub.exe --publish`: a small window of its own for the mod author. It checks the
 //! mod folder, works out the delta against the local AUBMP, uploads only the files the
 //! server lacks and publishes the version or leaves it as a draft. Players never see it.
 
@@ -1085,7 +1085,7 @@ impl eframe::App for PublishApp {
 }
 
 pub fn run() -> eframe::Result {
-    let viewport = egui::ViewportBuilder::default().with_title("EMLstHub: Veröffentlichen").with_inner_size([600.0, 680.0]);
+    let viewport = egui::ViewportBuilder::default().with_title("EM4 Dispatch Hub: Veröffentlichen").with_inner_size([600.0, 680.0]);
     eframe::run_native(
         "AUBLst Publish",
         eframe::NativeOptions { viewport, ..Default::default() },
