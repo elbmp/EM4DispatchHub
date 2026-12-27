@@ -488,7 +488,7 @@ pub fn apply(
                 }
             }
             fs::create_dir_all(&backup).map_err(|e| err("Sicherung", &backup, e))?;
-            let note = format!("Vom Auenburg+ Hub vor dem Wechsel auf {} gesichert.\r\n", m.version);
+            let note = format!("Vom EMLstHub vor dem Wechsel auf {} gesichert.\r\n", m.version);
             fs::write(backup.join(BACKUP_MARK), note).map_err(|e| err("Sicherung", &backup, e))?;
             backed_up = true;
         }

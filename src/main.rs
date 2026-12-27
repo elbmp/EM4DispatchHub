@@ -2054,7 +2054,7 @@ fn main() -> eframe::Result {
         return publish::run();
     }
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Auenburg+ Hub")
+        .with_title("EMLstHub")
         .with_decorations(false)
         // 960 for the pages plus the rail.
         .with_inner_size([1032.0, 600.0])
