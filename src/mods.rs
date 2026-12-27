@@ -38,7 +38,7 @@ pub const LOCAL_ONLY: &[&str] = &[
 /// Mod folders that got a new name, (old, new), the latest old name first. An update moves
 /// the player's copy over, so only what changed is loaded.
 const RENAMED: &[(&str, &str)] =
-    &[("AUBPlus", "MNAMP"), ("AUBMP Hypax Submod", "MNAMP"), ("AUBMP Hypax Submod", "AUBPlus")];
+    &[("AUBPlus", "ELBMP"), ("AUBMP Hypax Submod", "ELBMP"), ("AUBMP Hypax Submod", "AUBPlus")];
 /// Inside a backup folder the hub made, so pruning never touches backups of the mod's own scripts.
 const BACKUP_MARK: &str = "aublst-hub-backup.txt";
 const TEMP_SUFFIX: &str = ".aublst-tmp";
@@ -1053,17 +1053,17 @@ mod tests {
     }
 
     #[test]
-    fn the_latest_old_folder_moves_to_mnamp() {
-        let mods = temp("mnamp").join("Mods");
+    fn the_latest_old_folder_moves_to_elbmp() {
+        let mods = temp("elbmp").join("Mods");
         for (folder, version) in [("AUBPlus", "0.5.7"), ("AUBMP Hypax Submod", "0.1.9")] {
             put(&mods, &format!("{folder}/{MARKER}"), &format!(r#"{{"version":"{version}"}}"#));
             put(&mods, &format!("{folder}/4_LST/AUBMP.cfg"), version);
         }
-        assert_eq!(installed_in(&mods, "MNAMP").map(|i| i.version).as_deref(), Some("0.5.7"));
-        move_renamed(&mods, "MNAMP").unwrap();
-        assert_eq!(read(&mods, "MNAMP/4_LST/AUBMP.cfg").as_deref(), Some("0.5.7"));
+        assert_eq!(installed_in(&mods, "ELBMP").map(|i| i.version).as_deref(), Some("0.5.7"));
+        move_renamed(&mods, "ELBMP").unwrap();
+        assert_eq!(read(&mods, "ELBMP/4_LST/AUBMP.cfg").as_deref(), Some("0.5.7"));
         assert!(!mods.join("AUBPlus").exists() && mods.join("AUBMP Hypax Submod").is_dir());
-        assert_eq!(moved_path(&mods.join(r"AUBPlus\4_LST\AUBMP.cfg")), Some(mods.join(r"MNAMP\4_LST\AUBMP.cfg")));
+        assert_eq!(moved_path(&mods.join(r"AUBPlus\4_LST\AUBMP.cfg")), Some(mods.join(r"ELBMP\4_LST\AUBMP.cfg")));
         fs::remove_dir_all(mods.parent().unwrap()).unwrap();
     }
 
@@ -1075,7 +1075,7 @@ mod tests {
             all.iter().filter(|c| !renamed_away(&c.folder, &all)).map(|c| c.folder.clone()).collect()
         };
         assert_eq!(shown(&["AUBMP Hypax Submod", "AUBPlus"]), ["AUBPlus"]);
-        assert_eq!(shown(&["AUBMP Hypax Submod", "AUBPlus", "MNAMP"]), ["MNAMP"]);
+        assert_eq!(shown(&["AUBMP Hypax Submod", "AUBPlus", "ELBMP"]), ["ELBMP"]);
     }
 
     #[cfg(windows)]

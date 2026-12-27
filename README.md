@@ -4,7 +4,7 @@ Läuft auf dem Rechner mit Emergency 4 und verbindet das Spiel mit einer [AUBLst
 
 Eine einzelne `EMLstHub.exe`, ohne .NET und ohne Installation. Bis v2.11.2 hieß sie `AUBPlusHub.exe`, bis v2.5.0 `AUBLstHub.exe`, bis v1.6.1 `AUBLstAdapter.exe`, bis v1.3.0 `emlst-adapter.exe`. Liegt sie noch unter einem dieser Namen, benennt sie sich beim Start selbst um, außer neben ihr liegt schon eine `EMLstHub.exe`.
 
-Der Hub installiert und aktualisiert auch den Submod Münsterach (bis 0.5.7 "Auenburg+", bis 0.1.9 "AUBMP Hypax Submod"). Sein Ordner heißt jetzt `Mods\MNAMP`. Ein vom Hub installierter alter Ordner wird beim ersten Update dorthin umbenannt, geladen wird nur, was sich geändert hat.
+Der Hub installiert und aktualisiert auch den Submod Elbstadt (bis 0.5.7 "Auenburg+", bis 0.1.9 "AUBMP Hypax Submod"). Sein Ordner heißt jetzt `Mods\ELBMP`. Ein vom Hub installierter alter Ordner wird beim ersten Update dorthin umbenannt, geladen wird nur, was sich geändert hat.
 
 ## Mit der eigenen Mod ausliefern
 
