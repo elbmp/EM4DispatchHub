@@ -2,6 +2,12 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.0
+
+### Verbessert
+- Der Hub zeigt vor einem Update die genaue Downloadgröße. Er vergleicht dafür deine installierten Dateien mit der neuen Version.
+- Neue Fortschrittsbalken beim Installieren, Aktualisieren und Veröffentlichen. Du siehst den aktuellen Schritt, die Menge und den Anteil in Prozent.
+
 ## 2.15.0
 
 ### Neu

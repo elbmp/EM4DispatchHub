@@ -152,6 +152,9 @@ impl HashCache {
     }
 
     pub fn save(&self) -> io::Result<()> {
+        // An install, a count and a comparison may all end at once, on one temp file.
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _one = SAVING.lock();
         let v: serde_json::Map<String, Value> = self.map.iter().map(|(k, (s, t, h))| (k.clone(), json!([s, t, h]))).collect();
         write_atomic(&self.file, Value::Object(v).to_string().as_bytes())
     }
@@ -359,6 +362,44 @@ impl Plan {
     }
 }
 
+/// Whether `entry` lies in `mod_dir` as the release wants it.
+fn present(m: &Manifest, entry: &Entry, mod_dir: &Path, cache: &mut HashCache, trust: bool) -> bool {
+    let target = join(mod_dir, &entry.path);
+    let kept = matches_any(&m.keep, &entry.path) && !is_config(&entry.path);
+    target.is_file() && (kept || cache.hash(&target, trust).is_ok_and(|h| h == entry.sha256))
+}
+
+/// What `plan` would download, without reading the base folder: its files cost no download.
+pub fn download_size(m: &Manifest, mods_dir: &Path, cache: &mut HashCache) -> u64 {
+    let dir = current_folder(mods_dir, &m.folder);
+    let own = m.files.iter().filter(|e| e.origin == Origin::Mod && !matches_any(LOCAL_ONLY, &e.path));
+    own.filter(|e| !present(m, e, &dir, cache, true)).map(|e| e.size).sum()
+}
+
+/// "38,4 MB"
+pub fn size_text(bytes: u64) -> String {
+    let (unit, _, _) = unit(bytes);
+    format!("{} {unit}", in_unit_of(bytes, bytes))
+}
+
+/// "12,0 von 38,4 MB"
+pub fn size_progress(done: u64, total: u64) -> String {
+    format!("{} von {}", in_unit_of(done, total), size_text(total))
+}
+
+fn unit(bytes: u64) -> (&'static str, f64, usize) {
+    match bytes {
+        0x4000_0000.. => ("GB", 1073741824.0, 2),
+        0x10_0000.. => ("MB", 1048576.0, 1),
+        _ => ("KB", 1024.0, 0),
+    }
+}
+
+fn in_unit_of(bytes: u64, whole: u64) -> String {
+    let (_, per, digits) = unit(whole);
+    format!("{:.digits$}", bytes as f64 / per).replace('.', ",")
+}
+
 /// What has to happen to turn the mod folder into `m`. Files matching `keep` are only
 /// written when missing, except a dispatch config: that one is renewed and keeps the
 /// player's server (see `carry_server`).
@@ -376,9 +417,7 @@ pub fn plan(m: &Manifest, mods_dir: &Path, cache: &mut HashCache, trust: bool, p
         if matches_any(LOCAL_ONLY, &entry.path) {
             continue;
         }
-        let target = join(&mod_dir, &entry.path);
-        let kept = matches_any(&m.keep, &entry.path) && !is_config(&entry.path);
-        if target.is_file() && (kept || cache.hash(&target, trust).is_ok_and(|h| h == entry.sha256)) {
+        if present(m, entry, &mod_dir, cache, trust) {
             plan.unchanged += 1;
             continue;
         }
@@ -443,14 +482,16 @@ fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to).or_else(|_| fs::copy(from, to).and_then(|_| fs::remove_file(from)))
 }
 
-struct Hashing<W> {
+struct Hashing<'a, W> {
     inner: W,
+    /// Told how much of the file is written, a big one would hold the bar still otherwise.
+    tick: &'a dyn Fn(u64),
     ctx: ring::digest::Context,
     written: u64,
     limit: u64,
 }
 
-impl<W: Write> Write for Hashing<W> {
+impl<W: Write> Write for Hashing<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.written += buf.len() as u64;
         if self.written > self.limit {
@@ -458,6 +499,7 @@ impl<W: Write> Write for Hashing<W> {
         }
         self.ctx.update(buf);
         self.inner.write_all(buf)?;
+        (self.tick)(self.written);
         Ok(buf.len())
     }
 
@@ -466,7 +508,7 @@ impl<W: Write> Write for Hashing<W> {
     }
 }
 
-/// Carries out the plan. Every file is written to a temp file first and only takes
+/// Carries out the plan, copies first; `progress` counts them and the downloads apart. Every file is written to a temp file first and only takes
 /// its place once its hash is right; whatever it replaces or deletes goes to
 /// `Backups/<folder>/<old version>/` in the game folder. Only the newest such backup stays.
 pub fn apply(
@@ -476,7 +518,7 @@ pub fn apply(
     old_version: &str,
     cache: &mut HashCache,
     fetch: &mut Fetch,
-    progress: &dyn Fn(u64, u64),
+    progress: &dyn Fn(Origin, u64, u64),
 ) -> Result<(), String> {
     let mod_dir = game_dir.join("Mods").join(&m.folder);
     let backups = game_dir.join("Backups").join(&m.folder);
@@ -505,8 +547,8 @@ pub fn apply(
         move_file(&current, &join(&backup, rel)).map_err(|e| err("Sicherung", &current, e))
     };
 
-    let total = plan.copy.iter().map(|(_, e)| e.size).sum::<u64>() + plan.download_bytes();
-    let mut done = 0;
+    let (copy_bytes, download_bytes) = (plan.copy.iter().map(|(_, e)| e.size).sum::<u64>(), plan.download_bytes());
+    let (mut copied, mut downloaded) = (0, 0);
     let steps = plan.copy.iter().map(|(s, e)| (Some(s), e)).chain(plan.download.iter().map(|e| (None, e)));
     for (source, entry) in steps {
         let target = join(&mod_dir, &entry.path);
@@ -514,8 +556,13 @@ pub fn apply(
         if let Some(dir) = target.parent() {
             fs::create_dir_all(dir).map_err(|e| err("Ordner", dir, e))?;
         }
+        let (origin, done, total) = match source {
+            Some(_) => (Origin::Base, &mut copied, copy_bytes),
+            None => (Origin::Mod, &mut downloaded, download_bytes),
+        };
+        let tick = |written| progress(origin, *done + written, total);
         let file = fs::File::create(&temp).map_err(|e| err("Schreiben", &temp, e))?;
-        let mut out = Hashing { inner: io::BufWriter::new(file), ctx: ring::digest::Context::new(&ring::digest::SHA256), written: 0, limit: entry.size };
+        let mut out = Hashing { inner: io::BufWriter::new(file), tick: &tick, ctx: ring::digest::Context::new(&ring::digest::SHA256), written: 0, limit: entry.size };
         let written = match source {
             Some(source) => fs::File::open(source).and_then(|mut f| io::copy(&mut f, &mut out)).map(drop).map_err(|e| err("Kopieren", source, e)),
             None => fetch(entry, &mut out),
@@ -535,8 +582,7 @@ pub fn apply(
         set_aside(&entry.path)?;
         fs::rename(&temp, &target).map_err(|e| err("Ersetzen", &target, e))?;
         cache.remember(&target, &entry.sha256);
-        done += entry.size;
-        progress(done, total);
+        *done += entry.size;
     }
     for rel in &plan.delete {
         set_aside(rel)?;
@@ -766,6 +812,10 @@ pub fn current_verdict(check: LoginCheck, sent_with: Option<&str>, current: Opti
     if sent_with == current { check } else { LoginCheck::NotSent }
 }
 
+/// The phase counted in files, all others count bytes.
+pub const CHECKING: &str = "Dateien prüfen";
+const LOADING: &str = "Herunterladen";
+
 /// Progress of an install or repair, read by the submod's page.
 #[derive(Clone, Debug, Default)]
 pub struct Job {
@@ -788,6 +838,24 @@ fn fetch_http(http: &ureq::Agent) -> impl FnMut(&Entry, &mut dyn Write) -> Resul
     }
 }
 
+fn load_manifest(http: &ureq::Agent, server: &str, codes: &[String], channel: &Channel, login: Option<&str>) -> Result<Manifest, String> {
+    let url = format!("{server}/mods/{}/versions/{}/manifest", channel.mod_id, channel.version);
+    let manifest = parse_manifest(&post_json(http, &url, None, &with_login(json!({ "codes": codes }), login))?)?;
+    if manifest.folder != channel.folder {
+        return Err("Das Manifest nennt einen anderen Mod-Ordner als der Katalog".into());
+    }
+    Ok(manifest)
+}
+
+/// What the channel's version would download here, for the submod's page.
+pub fn count_download(server: &str, codes: &[String], channel: &Channel, mods_dir: &Path, cache_file: PathBuf, login: Option<&str>) -> Result<u64, String> {
+    let manifest = load_manifest(&agent(Duration::from_secs(60)), server, codes, channel, login)?;
+    let mut cache = HashCache::load(cache_file);
+    let size = download_size(&manifest, mods_dir, &mut cache);
+    let _ = cache.save();
+    Ok(size)
+}
+
 /// Install, update or repair (`trust` off) in a worker thread; `job` carries the progress.
 pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathBuf, cache_file: PathBuf, trust: bool, login: Option<String>, job: Arc<Mutex<Job>>) {
     let set = |phase: &str, done: u64, total: u64| {
@@ -797,11 +865,7 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
     let result = (|| -> Result<String, String> {
         set("Dateiliste laden", 0, 0);
         let http = agent(Duration::from_secs(600));
-        let url = format!("{server}/mods/{}/versions/{}/manifest", channel.mod_id, channel.version);
-        let manifest = parse_manifest(&post_json(&http, &url, None, &with_login(json!({ "codes": codes }), login.as_deref()))?)?;
-        if manifest.folder != channel.folder {
-            return Err("Das Manifest nennt einen anderen Mod-Ordner als der Katalog".into());
-        }
+        let manifest = load_manifest(&http, &server, &codes, &channel, login.as_deref())?;
         let mods_dir = game_dir.join("Mods");
         // Started by double-click from the mod's 4_LST, the hub's working directory would
         // keep Windows from renaming the folder.
@@ -810,12 +874,14 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
         let note = move_renamed(&mods_dir, &manifest.folder).err();
         let old = installed(&mods_dir.join(&manifest.folder)).map(|i| i.version).unwrap_or_default();
         let mut cache = HashCache::load(cache_file);
-        let checked = |i: usize, n: usize| set("Dateien prüfen", i as u64, n as u64);
+        let checked = |i: usize, n: usize| set(CHECKING, i as u64, n as u64);
         let plan = plan(&manifest, &mods_dir, &mut cache, trust, &checked);
         let _ = cache.save();
         let plan = plan?;
         let mut fetch = fetch_http(&http);
-        let result = apply(&manifest, &plan, &game_dir, &old, &mut cache, &mut fetch, &|d, t| set("Laden und kopieren", d, t));
+        let copying = format!("Aus {} kopieren", manifest.base_folder);
+        let step = |origin, done, total| set(if origin == Origin::Base { &copying } else { LOADING }, done, total);
+        let result = apply(&manifest, &plan, &game_dir, &old, &mut cache, &mut fetch, &step);
         let _ = cache.save();
         result?;
         let done = if plan.is_empty() && trust {
@@ -1010,10 +1076,15 @@ mod tests {
         assert_eq!(plan.download.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["Units/rtw.e4p", "Units/neu.txt", "4_LST/AUBMP.cfg"]);
         assert_eq!(plan.delete, ["Units/weg.txt"]);
         assert_eq!(plan.unchanged, 1, "the save of the player stays");
+        assert_eq!(download_size(&m, &mods, &mut cache), plan.download_bytes(), "the page names what the install loads");
 
         let served: HashMap<String, &str> = [("rtw neu"), ("neu"), (NEW_CFG)].into_iter().map(|t| (sha(t), t)).collect();
         let mut fetch = |e: &Entry, out: &mut dyn Write| out.write_all(served[&e.sha256].as_bytes()).map_err(|e| e.to_string());
-        apply(&m, &plan, &game, "1.0", &mut cache, &mut fetch, &|_, _| {}).unwrap();
+        let steps = std::cell::RefCell::new(Vec::new());
+        apply(&m, &plan, &game, "1.0", &mut cache, &mut fetch, &|origin, done, total| steps.borrow_mut().push((origin, done, total))).unwrap();
+        let (steps, loaded) = (steps.into_inner(), plan.download_bytes());
+        assert_eq!(steps[0], (Origin::Base, 5, 5), "copies are counted apart");
+        assert_eq!(steps.last(), Some(&(Origin::Mod, loaded, loaded)));
 
         assert_eq!(read(&sub, "Maps/karte.e4m").as_deref(), Some("karte"));
         assert_eq!(read(&sub, "Units/rtw.e4p").as_deref(), Some("rtw neu"));
@@ -1033,9 +1104,18 @@ mod tests {
         // Right after, nothing is left to do, and the cache answers without reading.
         let again = super::plan(&m, &mods, &mut cache, true, &|_, _| {}).unwrap();
         assert!(again.is_empty(), "{again:?}");
-        apply(&m, &again, &game, "2.0", &mut cache, &mut fetch, &|_, _| {}).unwrap();
+        assert_eq!(download_size(&m, &mods, &mut cache), 0);
+        apply(&m, &again, &game, "2.0", &mut cache, &mut fetch, &|_, _, _| {}).unwrap();
         assert!(backup.is_dir(), "a run that replaces nothing keeps the backup");
         fs::remove_dir_all(&game).unwrap();
+    }
+
+    #[test]
+    fn sizes_read_in_the_unit_of_the_whole() {
+        assert_eq!(size_text(319_488), "312 KB");
+        assert_eq!(size_text(40_265_318), "38,4 MB");
+        assert_eq!(size_text(1_610_612_736), "1,50 GB");
+        assert_eq!(size_progress(1_048_576, 40_265_318), "1,0 von 38,4 MB");
     }
 
     #[test]
@@ -1059,7 +1139,7 @@ mod tests {
         let m = parse_manifest(&manifest(vec![file("Units/rtw.e4p", "rtw neu", "mod")])).unwrap();
         let plan = plan(&m, &mods, &mut cache, true, &|_, _| {}).unwrap();
         let mut fetch = |_: &Entry, out: &mut dyn Write| out.write_all(b"rtw nix").map_err(|e| e.to_string());
-        let error = apply(&m, &plan, &game, "1.0", &mut cache, &mut fetch, &|_, _| {}).unwrap_err();
+        let error = apply(&m, &plan, &game, "1.0", &mut cache, &mut fetch, &|_, _, _| {}).unwrap_err();
         assert!(error.contains("beschädigt"), "{error}");
         assert_eq!(read(&sub, "Units/rtw.e4p").as_deref(), Some("rtw alt"));
         assert!(walk(&sub).iter().all(|f| !f.ends_with(TEMP_SUFFIX)));

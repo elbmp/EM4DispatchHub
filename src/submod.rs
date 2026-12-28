@@ -14,6 +14,9 @@ pub struct Submod {
     pub channels: Vec<Channel>,
 }
 
+/// The counted download of one update, None while a thread still counts.
+pub type SizeSlot = Arc<Mutex<Option<Result<u64, String>>>>;
+
 /// One entry of the news page; without a submod it is about the hub itself.
 struct News {
     submod: Option<Rc<Submod>>,
@@ -121,6 +124,7 @@ impl AdapterApp {
         };
         self.catalog_state = Some(Ok(()));
         self.submods = submods(&catalog);
+        self.sizes.retain(|_, size| !matches!(*size.lock().unwrap(), Some(Err(_))));
         self.installed_checked = None;
         if !catalog.unknown_codes.is_empty() {
             self.codes.retain(|c| !catalog.unknown_codes.contains(c));
@@ -179,6 +183,8 @@ impl AdapterApp {
         let finished = self.job.as_ref().and_then(|(id, j)| Some((id.clone(), j.lock().unwrap().result.clone()?)));
         if let Some((id, result)) = finished {
             self.job = None;
+            // Also after a failed one, part of the files is there by then.
+            self.sizes.clear();
             match &result {
                 Ok(text) => self.note(Level::Good, text),
                 Err(e) => self.note(Level::Bad, &format!("Submod: {e}")),
@@ -322,7 +328,7 @@ impl AdapterApp {
             (.., Some(text)) if update => Some((icon::WARN, theme::WARN_TEXT, text.clone())),
             _ => None,
         };
-        let extra = if note.is_some() || running.is_some() { 40.0 } else { 0.0 };
+        let extra = if note.is_some() || running.is_some() { 44.0 } else { 0.0 };
         let picture = Some(&submod.about.banner).filter(|b| !b.is_empty()).and_then(|b| self.images.get(b).ready());
         let height = if picture.is_some() { 296.0 } else { 236.0 } + extra;
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
@@ -339,14 +345,13 @@ impl AdapterApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(Layout::bottom_up(Align::Min)), |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
             if let Some(j) = &running {
-                let share = if j.total > 0 { j.done as f32 / j.total as f32 } else { 0.0 };
-                let detail = match j.phase.as_str() {
-                    _ if j.total == 0 => j.phase.clone(),
-                    "Dateien prüfen" => format!("{}: {} von {}", j.phase, j.done, j.total),
-                    _ => format!("{}: {:.0} von {:.0} MB", j.phase, j.done as f64 / 1048576.0, j.total as f64 / 1048576.0),
+                let numbers = match j.phase.as_str() {
+                    _ if j.total == 0 => String::new(),
+                    mods::CHECKING => format!("{} von {}", j.done, j.total),
+                    _ => mods::size_progress(j.done, j.total),
                 };
-                ui.add(theme::progress(share, detail).desired_height(22.0).desired_width(inner.width().min(560.0)));
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
+                let share = (j.total > 0).then(|| j.done as f32 / j.total as f32);
+                theme::progress(ui, inner.width().min(560.0), share, &j.phase, &numbers);
             } else if let Some((glyph, color, text)) = &note {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(*glyph).size(15.0).color(*color));
@@ -357,8 +362,9 @@ impl AdapterApp {
             let row = |height: f32| vec2(inner.width(), height);
             let line = Layout::left_to_right(Align::Center);
             ui.allocate_ui_with_layout(row(42.0), line, |ui| self.actions(ui, submod, channel, installed.is_some(), update, lock.clone()));
+            let size = if update { self.download_size(channel, installed.as_ref()) } else { None };
             ui.allocate_ui_with_layout(row(36.0), line, |ui| {
-                self.version_line(ui, channel, installed.as_ref());
+                self.version_line(ui, channel, installed.as_ref(), size);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.channel_switch(ui, submod, channel));
             });
             let room = ui.available_rect_before_wrap();
@@ -387,13 +393,42 @@ impl AdapterApp {
         ["e4mod.dds", "e4mod.jpg"].iter().find_map(|f| self.images.get(&dir.join(f).display().to_string()).ready())
     }
 
-    fn version_line(&self, ui: &mut Ui, channel: &Channel, installed: Option<&mods::Installed>) {
-        let size = format!("{:.0} MB", channel.download_bytes as f64 / 1048576.0);
+    /// What the update loads on this computer, counted in the background; None until then.
+    fn download_size(&mut self, channel: &Channel, installed: Option<&mods::Installed>) -> Option<u64> {
+        let version = installed.map(|i| i.version.clone()).unwrap_or_default();
+        let key = [self.game_dir.clone(), channel.mod_id.clone(), channel.version.clone(), version];
+        if let Some(slot) = self.sizes.get(&key) {
+            return slot.lock().unwrap().as_ref()?.as_ref().ok().copied();
+        }
+        // Files not hashed yet are read in full, not while the game needs the disk.
+        if self.game_running || self.job.is_some() || !matches!(self.game_dir_state, Pick::Ok) {
+            return None;
+        }
+        let slot = SizeSlot::default();
+        self.sizes.insert(key, slot.clone());
+        let (codes, channel, mods_dir, login) = (self.codes.clone(), channel.clone(), self.mods_dir(), self.login.clone());
+        std::thread::spawn(move || {
+            let cache = adapter::beside_exe("hashcache.json");
+            let size = mods::count_download(&mods::server(), &codes, &channel, &mods_dir, cache, login.as_deref());
+            if let Err(e) = &size {
+                adapter::log_error(&format!("Downloadgröße von {} {}: {e}", channel.mod_id, channel.version));
+            }
+            *slot.lock().unwrap() = Some(size);
+        });
+        None
+    }
+
+    fn version_line(&self, ui: &mut Ui, channel: &Channel, installed: Option<&mods::Installed>, size: Option<u64>) {
+        let size = match size {
+            Some(0) => "nichts herunterzuladen".into(),
+            Some(bytes) => format!("{} Download", mods::size_text(bytes)),
+            None => format!("etwa {} Download", mods::size_text(channel.download_bytes)),
+        };
         let (version, state, color, more) = match installed {
             None => (&channel.version, "Nicht installiert".to_string(), theme::TEXT, size),
             Some(i) if i.version != channel.version => {
                 let behind = channel.behind(&i.version).filter(|n| *n > 1).map(|n| format!("{n} Versionen zurück, "));
-                (&i.version, offer(channel, i), theme::WARN_TEXT, format!("{}höchstens {size}", behind.unwrap_or_default()))
+                (&i.version, offer(channel, i), theme::WARN_TEXT, format!("{}{size}", behind.unwrap_or_default()))
             }
             Some(i) => (&i.version, "Aktuell".into(), theme::GOOD_TEXT, String::new()),
         };

@@ -930,8 +930,8 @@ impl Page {
             }
             None if Arc::strong_count(&self.comparing) > 1 => {
                 let (i, n) = *self.counting.lock().unwrap();
-                ui.add(theme::progress(if n > 0 { i as f32 / n as f32 } else { 0.0 }, format!("Vergleiche mit {}", self.base_folder)));
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
+                let numbers = if n > 0 { format!("{i} von {n}") } else { String::new() };
+                theme::progress(ui, ui.available_width(), (n > 0).then(|| i as f32 / n as f32), &format!("Vergleiche mit {}", self.base_folder), &numbers);
             }
             None => small(ui, "Kein Vergleich möglich."),
         }
@@ -1002,14 +1002,15 @@ impl Page {
             ui.set_height(66.0);
             if self.busy() {
                 let s = self.status.lock().unwrap();
-                let (text, done, total) = if self.busy {
-                    (s.text.clone(), s.done, s.total)
+                let (text, done, total, numbers) = if self.busy {
+                    (s.text.clone(), s.done, s.total, mods::size_progress(s.done, s.total))
                 } else {
                     let (i, n) = *self.counting.lock().unwrap();
-                    ("Prüfe den Ordner noch einmal".to_string(), i as u64, n as u64)
+                    ("Prüfe den Ordner noch einmal".to_string(), i as u64, n as u64, format!("{i} von {n}"))
                 };
-                ui.centered_and_justified(|ui| ui.add(theme::progress(if total > 0 { done as f32 / total as f32 } else { 0.0 }, text)));
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
+                ui.add_space(17.0);
+                let numbers = if total > 0 { numbers } else { String::new() };
+                theme::progress(ui, ui.available_width(), (total > 0).then(|| done as f32 / total as f32), &text, &numbers);
                 return;
             }
             let done = matches!(self.result, Some(Ok(_)));
@@ -1061,8 +1062,7 @@ impl Page {
     fn size(&self) -> String {
         match &self.delta {
             Some(Ok(d)) => {
-                let mb = format!("{:.1}", d.upload_bytes() as f64 / 1048576.0).replace('.', ",");
-                format!("{} eigene Dateien, höchstens {mb} MB", d.upload.len())
+                format!("{} eigene Dateien, höchstens {}", d.upload.len(), mods::size_text(d.upload_bytes()))
             }
             _ => String::new(),
         }

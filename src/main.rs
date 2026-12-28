@@ -256,6 +256,8 @@ struct AdapterApp {
     /// The running install, by mod id; one at a time.
     job: Option<(String, Arc<Mutex<mods::Job>>)>,
     job_result: Option<(String, Result<String, String>)>,
+    /// What an update loads, by game folder, mod, version and installed version.
+    sizes: HashMap<[String; 4], submod::SizeSlot>,
     /// What lies in the mod folders, by folder.
     installed: HashMap<String, mods::Installed>,
     installed_checked: Option<Instant>,
@@ -330,6 +332,7 @@ impl AdapterApp {
             before_code: None,
             job: None,
             job_result: None,
+            sizes: HashMap::new(),
             installed: HashMap::new(),
             installed_checked: None,
             open_release: None,

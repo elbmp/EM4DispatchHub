@@ -3,8 +3,10 @@
 
 use std::cell::Cell;
 use std::path::Path;
+use std::time::Duration;
 
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, Stroke};
+use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
+use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 /// The colours that follow the mod: surfaces, borders and the accent. Text and status
 /// colours stay the same, so "verbunden" is green everywhere.
@@ -193,10 +195,61 @@ pub fn bold() -> FontFamily {
     FontFamily::Name("bold".into())
 }
 
-/// egui draws the bar's text in the selection stroke, which is dark for the white
-/// selection and vanishes on the empty part of the bar; the accent and white read on both.
-pub fn progress(share: f32, text: impl Into<String>) -> egui::ProgressBar {
-    egui::ProgressBar::new(share).fill(accent()).text(egui::RichText::new(text).color(STRONG))
+/// The step on the left, its numbers on the right, the bar below. Without a share there is
+/// nothing to count yet, then a light runs along the empty bar.
+pub fn progress(ui: &mut Ui, width: f32, share: Option<f32>, step: &str, numbers: &str) {
+    const BAR: f32 = 8.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
+    let share = share.map(|s| s.clamp(0.0, 1.0));
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, step);
+        info.value = share.map(|s| f64::from(s * 100.0).floor());
+        info
+    });
+    let format = |family, color| TextFormat { font_id: FontId::new(13.0, family), color, ..Default::default() };
+    let mut right = LayoutJob::default();
+    right.append(numbers, 0.0, format(FontFamily::Proportional, dim()));
+    if let Some(share) = share {
+        right.append(&format!("{:.0} %", (share * 100.0).floor()), 12.0, format(semibold(), STRONG));
+    }
+    let right = ui.painter().layout_job(right);
+    let mut left = LayoutJob::single_section(step.into(), format(semibold(), STRONG));
+    left.wrap = TextWrapping::truncate_at_width((width - right.size().x - 16.0).max(0.0));
+    let left = ui.painter().layout_job(left);
+    ui.painter().galley(rect.left_top(), left, STRONG);
+    ui.painter().galley(pos2(rect.right() - right.size().x, rect.top()), right, STRONG);
+
+    let track = Rect::from_min_max(pos2(rect.left(), rect.bottom() - BAR), rect.max);
+    ui.painter().rect(track, BAR / 2.0, field(), Stroke::new(1.0, border()), StrokeKind::Outside);
+    let now = ui.input(|i| i.time);
+    let clip = ui.clip_rect();
+    let light = |ui: &mut Ui, area: Rect, at: f32, color: Color32| {
+        ui.set_clip_rect(clip.intersect(area.shrink2(vec2(BAR / 2.0, 0.0))));
+        let clear = color.gamma_multiply(0.0);
+        let band = Rect::from_center_size(pos2(at, area.center().y), vec2(140.0, BAR));
+        crate::shade(ui, band, true, &[(0.0, clear), (0.5, color), (1.0, clear)]);
+        ui.set_clip_rect(clip);
+    };
+    // Across the whole track, so the light keeps its pace while the bar grows.
+    let run = track.left() - 70.0 + (width + 140.0) * (now / 1.8).fract() as f32;
+    match share {
+        Some(share) => {
+            // An id per step: the next step starts at its own share instead of running back.
+            let share = ui.ctx().animate_value_with_time(response.id.with(step), share, 0.3);
+            if share > 0.0 {
+                let mut fill = track;
+                fill.set_width((width * share).max(BAR));
+                let (from, to) = (accent(), accent().lerp_to_gamma(bright(), 0.7));
+                let round = BAR / 2.0;
+                ui.painter().circle_filled(fill.left_center() + vec2(round, 0.0), round, from);
+                ui.painter().circle_filled(fill.right_center() - vec2(round, 0.0), round, to);
+                crate::shade(ui, fill.shrink2(vec2(round, 0.0)), true, &[(0.0, from), (1.0, to)]);
+                light(ui, fill, run, Color32::from_white_alpha(70));
+            }
+        }
+        None => light(ui, track, run, bright()),
+    }
+    ui.ctx().request_repaint_after(Duration::from_millis(33));
 }
 
 pub fn visuals() -> egui::Visuals {
