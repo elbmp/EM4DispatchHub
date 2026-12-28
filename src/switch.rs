@@ -198,6 +198,7 @@ impl AdapterApp {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, lock.is_none(), format!("Spiel starten {detail}")));
         let color = if lock.is_none() { palette.on_accent() } else { palette.on_accent().gamma_multiply(0.55) };
         let rect = response.rect;
+        season::mark(ui, rect, season::Part::Shelf);
         let painter = ui.painter().with_clip_rect(rect.shrink(6.0));
         painter.text(rect.left_center() + vec2(26.0, 0.0), egui::Align2::CENTER_CENTER, icon::PLAY, egui::FontId::proportional(20.0), color);
         painter.text(rect.left_center() + vec2(46.0, -8.0), egui::Align2::LEFT_CENTER, "Spiel starten", egui::FontId::new(15.0, theme::semibold()), color);
@@ -212,7 +213,7 @@ impl AdapterApp {
         let pair = setup::switch_pair(&self.configs, &self.config_file(), &self.last_config, &SUBMOD_IDS);
         let pair: Vec<ModConfig> = pair.into_iter().map(|i| self.configs[i].clone()).collect();
         let mut chosen = None;
-        egui::Frame::new()
+        let shown = egui::Frame::new()
             .fill(theme::field())
             .stroke(Stroke::new(1.0, theme::border()))
             .corner_radius(9)
@@ -238,6 +239,7 @@ impl AdapterApp {
                     ui.label(RichText::new("Keine Mod gefunden").color(theme::dim()));
                 }
             });
+        season::mark(ui, shown.response.rect, season::Part::Bar);
         if let Some(path) = chosen {
             self.switch_to(path, false);
         }

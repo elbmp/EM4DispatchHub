@@ -28,17 +28,52 @@ fn same_host(a: &str, b: &str) -> bool {
 fn place(url: &str) -> String {
     let (page, query) = url.split_once('?').unwrap_or((url, ""));
     let page = page.split('#').next().unwrap_or_default().trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-    let layout = query.split(['&', '#']).find_map(|p| p.strip_prefix("workspace=")).unwrap_or_default();
+    let part = |start: &str| query.split(['&', '#']).find_map(|p| p.strip_prefix(start));
+    let page = if part("view=") == Some("monitor") { "monitor" } else { page };
+    let layout = part("workspace=").unwrap_or_default();
     format!("{page} {layout}").trim().chars().filter(|c| c.is_ascii_alphanumeric() || " -_".contains(*c)).take(80).collect()
 }
 
 /// Opens `url` in a window of the hub, or in the browser where Windows has no WebView2.
 pub fn open(url: &str) -> bool {
+    open_with(url, "", "", None)
+}
+
+/// Code and PIN go to the window through its environment, where no list of processes and no
+/// server log shows them.
+const CODE: &str = "EM4HUB_CODE";
+const PIN: &str = "EM4HUB_PIN";
+
+pub fn open_with(url: &str, code: &str, pin: &str, place: Option<desk::Place>) -> bool {
     if host(url).is_none() {
         return false;
     }
-    let window = || std::process::Command::new(std::env::current_exe().ok()?).args(["--window", url]).spawn().ok();
-    (wry::webview_version().is_ok() && window().is_some()) || shell_open(url)
+    let window = || {
+        let mut hub = std::process::Command::new(std::env::current_exe().ok()?);
+        hub.args(["--window", url]).args(place.map(|p| p.write()));
+        // A window opened from another one doesn't inherit them.
+        for (name, value) in [(CODE, code), (PIN, pin)] {
+            if value.is_empty() { hub.env_remove(name) } else { hub.env(name, value) };
+        }
+        hub.spawn().ok()
+    };
+    if wry::webview_version().is_ok() && window().is_some() {
+        return true;
+    }
+    let code = if code.is_empty() { String::new() } else { format!("{}session_token={code}", if url.contains('?') { "&" } else { "?" }) };
+    shell_open(&format!("{url}{code}"))
+}
+
+/// Hands the page code and PIN as it reads them from its address, once, before it starts.
+fn sign_in() -> String {
+    let given = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let Some(code) = given(CODE) else { return String::new() };
+    let given = serde_json::json!({ "session_token": code, "pin": given(PIN) });
+    format!(
+        "try {{ if (/^http/.test(location.protocol) && !sessionStorage.getItem('hubCode')) {{ sessionStorage.setItem('hubCode', '1'); \
+         const url = new URL(location.href); for (const [key, value] of Object.entries({given})) if (value) url.searchParams.set(key, value); \
+         history.replaceState(null, '', url); }} }} catch {{}}"
+    )
 }
 
 /// The dispatch site's own pages stay in the hub, everything else belongs in the browser.
@@ -90,9 +125,35 @@ struct WebApp {
     bounds: egui::Rect,
     clicks: std::sync::mpsc::Receiver<toast::Click>,
     logo: Option<egui::TextureHandle>,
+    window: Option<usize>,
+    /// Still to do: a window that isn't on screen yet would keep its small size.
+    maximize: bool,
+    /// The address the hub's main window knows, and when it was last compared.
+    told: (String, Option<Instant>),
 }
 
 impl WebApp {
+    /// Pages change their address without loading, so it is looked at now and then.
+    fn announce(&mut self) {
+        let (Some(window), Ok(url)) = (self.window, self.view.url()) else { return };
+        if self.told.1.is_some_and(|t| t.elapsed() < Duration::from_millis(900)) {
+            return;
+        }
+        self.told.1 = Some(Instant::now());
+        if self.told.0 == url {
+            return;
+        }
+        self.told.0 = url.clone();
+        desk::announce(window, &url, "");
+        // shortcut: the names of the layouts are read where the dispatch keeps them. If that moves, the profile only shows no name.
+        let names = "(() => { try { const all = JSON.parse(localStorage.getItem('leitstelleWorkspaces:v2:last')); \
+                     const id = new URLSearchParams(location.search).get('workspace'); return (all.find((w) => w.id === id) ?? all[0]).name; } catch { return ''; } })()";
+        let _ = self.view.evaluate_script_with_callback(names, move |name| {
+            let name = serde_json::from_str::<String>(&name).unwrap_or_default();
+            desk::announce(window, &url, &name.chars().take(40).collect::<String>());
+        });
+    }
+
     fn new(cc: &eframe::CreationContext, url: &str) -> wry::Result<Self> {
         let title = Rc::new(RefCell::new(String::new()));
         let loading = Rc::new(Cell::new(true));
@@ -108,6 +169,7 @@ impl WebApp {
         let bg = theme::bg();
         let view = wry::WebViewBuilder::new_with_web_context(&mut context)
             .with_url(url)
+            .with_initialization_script(sign_in())
             // Without it the window flashes white until the page has loaded.
             .with_background_color((bg.r(), bg.g(), bg.b(), 255))
             .with_hotkeys_zoom(true)
@@ -167,7 +229,7 @@ impl WebApp {
             let size = [i.width() as usize, i.height() as usize];
             cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, &i), egui::TextureOptions::LINEAR)
         });
-        Ok(WebApp { view, _context: context, title, loading, status: reported, bounds: egui::Rect::NOTHING, clicks, logo })
+        Ok(WebApp { view, _context: context, title, loading, status: reported, bounds: egui::Rect::NOTHING, clicks, logo, window: window::handle(cc), maximize: false, told: Default::default() })
     }
 
     fn bar(&self, ui: &mut Ui, frame: &eframe::Frame) {
@@ -259,7 +321,14 @@ fn open_in_browser(url: &str) {
 
 impl eframe::App for WebApp {
     /// Unlike `ui` this also runs while the window is minimized.
-    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.announce();
+        if self.maximize {
+            self.maximize = !self.window.is_some_and(window::visible);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!self.maximize));
+            ctx.request_repaint();
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
         for (tag, action) in self.clicks.try_iter() {
             let click = serde_json::json!({ "tag": tag, "action": action });
             let _ = self.view.evaluate_script(&format!("window.dispatchEvent(new CustomEvent('hub-toast', {{ detail: {click} }}))"));
@@ -291,22 +360,31 @@ impl eframe::App for WebApp {
     }
 }
 
-pub fn run(url: &str) -> eframe::Result {
+pub fn run(url: &str, at: Option<desk::Place>) -> eframe::Result {
     if host(url).is_none() {
         return Ok(());
     }
     let config = adapter::beside_exe(&read_setting(REG_CONFIG, ""));
     let elbstadt = config_mod_id(&config).is_some_and(|id| SUBMOD_IDS.contains(&id.as_str()));
-    let options = window::options(&place(url), "EM4 Dispatch Hub", [1280.0, 800.0], [420.0, 320.0]);
+    // A profile says where its windows go. Under a name that is never saved, nothing remembered gets in the way.
+    let name = if at.is_some() { "profil".into() } else { place(url) };
+    let mut options = window::options(&name, "EM4 Dispatch Hub", [1280.0, 800.0], [420.0, 320.0]);
+    options.persist_window = at.is_none();
     let shown = eframe::run_native(
         "EM4 Dispatch Hub",
         options,
         Box::new(|cc| {
             window::style(&cc.egui_ctx);
             theme::use_palette(&cc.egui_ctx, if elbstadt { theme::ELBSTADT } else { theme::NEUTRAL });
-            Ok(Box::new(WebApp::new(cc, url)?))
+            if let (Some(at), Some(window)) = (at, window::handle(cc)) {
+                window::put(window, at.area);
+            }
+            let mut app = WebApp::new(cc, url)?;
+            app.maximize = at.is_some_and(|at| at.max);
+            Ok(Box::new(app))
         }),
     );
+    desk::withdraw();
     if let Err(e) = &shown {
         log_error(&format!("Fenster für {}: {e}", place(url)));
         shell_open(url);
@@ -348,6 +426,7 @@ mod tests {
         assert_eq!(place("https://game.aublst.de/frontend?session_token=ab12"), "frontend");
         assert_eq!(place("https://game.aublst.de/frontend?session_token=ab&workspace=funkmonitor&workspace_layout=%7B%7D"), "frontend funkmonitor");
         assert_eq!(place("https://game.aublst.de/handbuch/#wachen"), "handbuch");
+        assert_eq!(place("https://game.aublst.de/frontend?view=monitor"), "monitor");
         assert_eq!(place("https://game.aublst.de/monitor?workspace=..%2F..%5Cx"), "monitor 2F5Cx", "no way out of the folder");
     }
 }

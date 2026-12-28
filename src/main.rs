@@ -3,6 +3,7 @@
 mod about;
 mod adapter;
 mod cred;
+mod desk;
 mod discord;
 mod dispatch;
 mod gamecfg;
@@ -10,6 +11,7 @@ mod images;
 mod mods;
 mod notes;
 mod publish;
+mod season;
 mod setup;
 mod submod;
 mod switch;
@@ -52,6 +54,7 @@ const REG_LAST_CONFIG: &str = "HubLastConfig";
 const REG_MOD_CODES: &str = "ModAccessCodes";
 const REG_MOD_CHANNEL: &str = "ModChannel";
 const REG_NEWS_SEEN: &str = "NewsSeen";
+const REG_PROFILES: &str = "WindowProfiles";
 const REG_DISCORD_JOIN: &str = "DiscordJoin";
 const DEFAULT_GAME_DIR: &str = r"C:\Program Files\sixteentons entertainment\Emergency4";
 const DEFAULT_SYNC_FILE: &str = "input.txt";
@@ -200,6 +203,9 @@ struct AdapterApp {
     config: Option<Config>,
     config_state: Pick,
     session: Option<Session>,
+    desk: desk::Desk,
+    /// From `--date`, to look at another season.
+    day: Option<chrono::NaiveDate>,
     http: ureq::Agent,
     shared: Arc<Mutex<Shared>>,
     // One guard for every session: threads of a session just disconnected may still
@@ -282,6 +288,8 @@ impl AdapterApp {
             config: None,
             config_state: Pick::Missing,
             session: None,
+            desk: desk::Desk::load(),
+            day: None,
             http: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(10)))
                 // AUBLst explains a 4xx in the body; `adapter::reply` reads it.
@@ -606,12 +614,17 @@ impl AdapterApp {
         self.token.clear();
     }
 
-    /// With the code of the own session, if there is one; without it the page asks for one.
-    fn dispatch_url(&self) -> String {
-        let site = match &self.config {
+    /// Where the dispatch and its station monitor lie, with a slash at the end.
+    fn site(&self) -> String {
+        match &self.config {
             Some(config) => config.api.replace("backend/api.php", ""),
             None => mods::server().replace("backend/adapter.php/v1", ""),
-        };
+        }
+    }
+
+    /// With the code of the own session, if there is one; without it the page asks for one.
+    fn dispatch_url(&self) -> String {
+        let site = self.site();
         let code = if self.token.is_empty() { String::new() } else { format!("?session_token={}", self.token) };
         format!("{site}frontend{code}")
     }
@@ -1097,7 +1110,7 @@ fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
+    let shown = egui::Frame::new()
         .fill(theme::card().gamma_multiply(0.95))
         .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(8)
@@ -1107,6 +1120,7 @@ fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
             ui.spacing_mut().item_spacing.y = 10.0;
             add(ui);
         });
+    season::mark(ui, shown.response.rect, season::Part::Card);
 }
 
 fn dot(ui: &mut Ui, color: Color32) {
@@ -1256,6 +1270,7 @@ impl eframe::App for AdapterApp {
         let palette = page.as_ref().map_or_else(|| self.active_palette(), |s| self.palette_of(&s.id));
         theme::use_palette(ui.ctx(), palette);
         let rows = self.status_rows();
+        let season = season::of(self.day.unwrap_or_else(|| chrono::Local::now().date_naive()));
         ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
         ui.spacing_mut().button_padding = vec2(11.0, 6.0);
         // As tall as a button, so a row's labels sit on its middle from the start.
@@ -1291,6 +1306,9 @@ impl eframe::App for AdapterApp {
                 cover(ui, rect, &picture, (0.5, 0.0), 0.0);
                 shade(ui, rect, false, &[(0.0, theme::bg().gamma_multiply(0.9)), (0.55, theme::bg().gamma_multiply(0.6)), (1.0, theme::chrome())]);
             }
+            if let Some(season) = season {
+                season::back(ui, season, self.game_running);
+            }
             let page = ui.max_rect().shrink(18.0);
             let share = match self.tab {
                 Tab::News => 290.0 / page.width(),
@@ -1311,6 +1329,7 @@ impl eframe::App for AdapterApp {
                         });
                     });
                     ui.scope_builder(in_rect(right), |ui| {
+                        panel(ui, |ui| self.windows(ui));
                         panel(ui, |ui| self.log(ui));
                     });
                 }
@@ -1341,6 +1360,7 @@ impl eframe::App for AdapterApp {
             }
         });
         let ctx = ui.ctx().clone();
+        season::front(&ctx, season, self.game_running);
         self.ask_dialog(&ctx);
         window::edges(&ctx, frame);
     }
@@ -1362,21 +1382,24 @@ impl Drop for AdapterApp {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let [mode, url] = args.as_slice()
+    if let [mode, url, place @ ..] = args.as_slice()
         && mode == "--window"
     {
-        return web::run(url);
+        return web::run(url, place.first().and_then(|p| desk::Place::read(p)));
     }
     if update::take_new_name() {
         return Ok(());
     }
     let publish = args.iter().any(|a| a == "--publish");
+    let day = args.iter().skip_while(|a| *a != "--date").nth(1).and_then(|d| d.parse().ok());
     eframe::run_native(
         "AUBLst Adapter",
         window::options("Hub", "EM4 Dispatch Hub", [1140.0, 730.0], [960.0, 560.0]),
         Box::new(|cc| {
             window::style(&cc.egui_ctx);
-            Ok(Box::new(AdapterApp::new(&cc.egui_ctx, publish)))
+            let mut app = AdapterApp::new(&cc.egui_ctx, publish);
+            app.day = day;
+            Ok(Box::new(app))
         }),
     )
 }

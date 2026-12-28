@@ -175,6 +175,9 @@ pub mod icon {
     pub const TRUCK: &str = "\u{E574}";
     pub const AIRCRAFT: &str = "\u{E5D6}";
     pub const MAP: &str = "\u{E31A}";
+    pub const MORE: &str = "\u{E208}";
+    pub const PENCIL: &str = "\u{E3B4}";
+    pub const TRASH: &str = "\u{E4A6}";
     pub const SIREN: &str = "\u{E9B8}";
 }
 
