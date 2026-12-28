@@ -2,6 +2,14 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.15.0
+
+### Neu
+- Fensterprofile: Stell Leitstelle und Alarmmonitor hin, wie du sie brauchst, und speichere das auf der Seite Leitstelle als Profil. "Öffnen" schließt die offenen Fenster und stellt die aus dem Profil wieder an ihren Platz, auch auf mehreren Bildschirmen.
+- Bist du nicht mit dem Spiel verbunden, fragt der Hub beim Öffnen eines Profils einmal nach dem Code vom Host. Er gilt für alle Fenster und wird nicht im Profil gespeichert.
+- Der Alarmmonitor hat einen eigenen Knopf auf der Seite Leitstelle.
+- Zu Weihnachten liegt Schnee im Hub, an Silvester und Neujahr gibt es Feuerwerk. Auch am Valentinstag, zu Ostern und an Halloween sieht er anders aus.
+
 ## 2.14.0
 
 ### Neu
