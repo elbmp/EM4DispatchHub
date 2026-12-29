@@ -165,7 +165,7 @@ impl Tab {
             Tab::Submod(_) => ("Submods", "Installieren und aktuell halten"),
             Tab::Access => ("Zugänge", "Private Kanäle freischalten"),
             Tab::Publish => ("Veröffentlichen", "Neue Version eines Submods hochladen"),
-            Tab::News => ("Neuigkeiten", "Änderungen an Submods und Hub"),
+            Tab::News => ("Neuigkeiten", "Änderungen an Submods, Hub und Leitstelle"),
             Tab::Game => ("Spiel", "Ordner, Config und Einstellungen von EM4"),
         }
     }
@@ -265,6 +265,7 @@ struct AdapterApp {
     open_release: Option<String>,
     /// The hub's own releases from GitHub; the submod's come with the catalog.
     hub_news: Arc<Mutex<Vec<mods::Release>>>,
+    dispatch_news: Arc<Mutex<Vec<mods::Release>>>,
     /// "Elbstadt 0.5.8" or "Hub 2.6.6", the entry open on the news page.
     news_pick: Option<String>,
     /// The submod or "Hub" the news page is narrowed to.
@@ -337,6 +338,7 @@ impl AdapterApp {
             installed_checked: None,
             open_release: None,
             hub_news: Arc::default(),
+            dispatch_news: Arc::default(),
             news_pick: None,
             news_filter: None,
             news_seen: read_setting(REG_NEWS_SEEN, ""),
@@ -378,6 +380,11 @@ impl AdapterApp {
         std::thread::spawn(move || match update::history() {
             Ok(list) => *news.lock().unwrap() = list,
             Err(e) => log_error(&format!("Hub-Neuigkeiten: {e}")),
+        });
+        let news = self.dispatch_news.clone();
+        std::thread::spawn(move || match mods::fetch_dispatch_news(&mods::server()) {
+            Ok(list) => *news.lock().unwrap() = list,
+            Err(e) => log_error(&format!("Leitstellen-Neuigkeiten: {e}")),
         });
         let idle = self.update.lock().unwrap().is_none() && !self.update_busy.swap(true, Ordering::SeqCst);
         if idle {

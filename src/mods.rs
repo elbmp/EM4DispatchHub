@@ -807,6 +807,24 @@ pub fn fetch_catalog(server: &str, codes: &[String], login: Option<&str>) -> Res
     Ok(catalog)
 }
 
+/// Stands beside the date of its news, and names their filter.
+pub const DISPATCH: &str = "Leitstelle";
+
+pub fn fetch_dispatch_news(server: &str) -> Result<Vec<Release>, String> {
+    let url = format!("{server}/changelog");
+    let mut res = agent(Duration::from_secs(15)).get(&url).header("User-Agent", "AUBLstHub").call().map_err(|e| format!("{url}: {e}"))?;
+    if res.status().as_u16() != 200 {
+        return Err(format!("Server antwortet {}", res.status().as_u16()));
+    }
+    res.body_mut().read_json().map(|v| parse_dispatch_news(&v)).map_err(|e| format!("{url}: {e}"))
+}
+
+fn parse_dispatch_news(v: &Value) -> Vec<Release> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let list = v["dispatch"].as_array().into_iter().flatten();
+    list.map(|e| Release { version: text(&e["title"]), notes: text(&e["notes"]), published_at: text(&e["published_at"]), from: DISPATCH.into() }).collect()
+}
+
 /// A verdict only counts for the token it was asked about.
 pub fn current_verdict(check: LoginCheck, sent_with: Option<&str>, current: Option<&str>) -> LoginCheck {
     if sent_with == current { check } else { LoginCheck::NotSent }
@@ -1268,6 +1286,13 @@ mod tests {
         };
         assert_eq!(shown(&["AUBMP Hypax Submod", "AUBPlus"]), ["AUBPlus"]);
         assert_eq!(shown(&["AUBMP Hypax Submod", "AUBPlus", "ELBMP"]), ["ELBMP"]);
+    }
+
+    #[test]
+    fn dispatch_news_carry_their_title_and_day() {
+        let list = parse_dispatch_news(&json!({ "dispatch": [{ "title": "Rufnamen", "notes": "- A", "published_at": "2026-12-28" }], "mod": [] }));
+        assert_eq!(list, [Release { version: "Rufnamen".into(), notes: "- A".into(), published_at: "2026-12-28".into(), from: "Leitstelle".into() }]);
+        assert!(parse_dispatch_news(&json!({})).is_empty());
     }
 
     #[cfg(windows)]

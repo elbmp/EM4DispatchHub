@@ -17,20 +17,34 @@ pub struct Submod {
 /// The counted download of one update, None while a thread still counts.
 pub type SizeSlot = Arc<Mutex<Option<Result<u64, String>>>>;
 
-/// One entry of the news page; without a submod it is about the hub itself.
+/// What an entry of the news page is about.
+enum Topic {
+    Submod(Rc<Submod>),
+    Hub,
+    Dispatch,
+}
+
 struct News {
-    submod: Option<Rc<Submod>>,
+    about: Topic,
     release: Release,
     mark: Option<Mark>,
 }
 
 impl News {
     fn source(&self) -> &str {
-        self.submod.as_ref().map_or("Hub", |s| &s.name)
+        match &self.about {
+            Topic::Submod(submod) => &submod.name,
+            Topic::Hub => "Hub",
+            Topic::Dispatch => mods::DISPATCH,
+        }
     }
 
+    /// The dispatch centre has no version numbers, its entries carry a title instead.
     fn key(&self) -> String {
-        format!("{} {}", self.source(), self.release.version)
+        match self.about {
+            Topic::Dispatch => self.release.version.clone(),
+            _ => format!("{} {}", self.source(), self.release.version),
+        }
     }
 }
 
@@ -705,17 +719,19 @@ impl AdapterApp {
         }
     }
 
-    /// Releases of every submod and the hub in one list, newest first. A version without
+    /// Releases of every submod, the hub and the dispatch centre in one list, newest first. A version without
     /// notes is no news.
     fn news(&self) -> Vec<News> {
         let mut list: Vec<News> = Vec::new();
         for submod in &self.submods {
             let history = submod.channel(&self.picks).map(|c| c.history.as_slice()).unwrap_or_default();
             let installed = self.installed(submod).map(|i| i.version.as_str());
-            list.extend(history.iter().map(|r| News { submod: Some(submod.clone()), release: r.clone(), mark: mark(&r.version, installed) }));
+            list.extend(history.iter().map(|r| News { about: Topic::Submod(submod.clone()), release: r.clone(), mark: mark(&r.version, installed) }));
         }
         let hub = self.hub_news.lock().unwrap();
-        list.extend(hub.iter().map(|r| News { submod: None, release: r.clone(), mark: mark(&r.version, Some(env!("CARGO_PKG_VERSION"))) }));
+        list.extend(hub.iter().map(|r| News { about: Topic::Hub, release: r.clone(), mark: mark(&r.version, Some(env!("CARGO_PKG_VERSION"))) }));
+        let dispatch = self.dispatch_news.lock().unwrap();
+        list.extend(dispatch.iter().map(|r| News { about: Topic::Dispatch, release: r.clone(), mark: None }));
         list.retain(|n| !n.release.notes.trim().is_empty());
         // GitHub and the mod server both write ISO dates, so the text sorts by time.
         list.sort_by(|a, b| b.release.published_at.cmp(&a.release.published_at));
@@ -796,9 +812,14 @@ impl AdapterApp {
     }
 
     fn news_icon(&mut self, ui: &Ui, rect: egui::Rect, news: &News) {
-        let picture = match &news.submod {
-            Some(submod) => self.submod_icon(submod),
-            None => self.images.get("builtin:hub").ready(),
+        let picture = match &news.about {
+            Topic::Submod(submod) => self.submod_icon(submod),
+            Topic::Hub => self.images.get("builtin:hub").ready(),
+            Topic::Dispatch => {
+                ui.painter().rect_filled(rect, rect.width() * 0.19, theme::PRIMARY);
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon::HEADSET, egui::FontId::proportional(rect.width() * 0.58), theme::ON_PRIMARY);
+                return;
+            }
         };
         tile(ui, rect, picture.as_ref(), news.source());
     }
@@ -826,7 +847,7 @@ impl AdapterApp {
         let left = rect.left_center() + vec2(62.0, 0.0);
         let title = egui::Rect::from_min_max(egui::pos2(left.x, rect.top()), rect.max);
         ui.scope_builder(egui::UiBuilder::new().max_rect(title).layout(Layout::right_to_left(Align::Center)), |ui| {
-            if let Some(submod) = &news.submod
+            if let Topic::Submod(submod) = &news.about
                 && ui.button(format!("{} öffnen", submod.name)).clicked()
             {
                 self.tab = Tab::Submod(submod.id.clone());
