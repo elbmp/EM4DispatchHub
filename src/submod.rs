@@ -226,7 +226,7 @@ impl AdapterApp {
             self.load_configs();
             self.images.retry_missing();
             if std::mem::take(&mut self.layout_due) && self.job_result.as_ref().is_some_and(|(_, r)| r.is_ok()) {
-                if self.layout_at_hand() {
+                if self.layout_source().is_some() {
                     self.set_layout(true);
                 } else {
                     self.note(Level::Info, "Diese Version von Elbstadt bringt noch keine eigene GUI mit");
@@ -497,7 +497,8 @@ impl AdapterApp {
             let hover = lock.clone().unwrap_or_else(|| "Es läuft schon eine Installation.".into());
             let button = big(label, theme::ON_PRIMARY, Color32::WHITE);
             if ui.add_enabled(lock.is_none() && idle, button).on_disabled_hover_text(hover).clicked() {
-                self.layout_due = !installed && self.layout_wanted && SUBMOD_IDS.contains(&submod.id.as_str());
+                // An update may bring newer files for an interface that is already in the game.
+                self.layout_due = (self.layout || (!installed && self.layout_wanted)) && SUBMOD_IDS.contains(&submod.id.as_str());
                 self.start_job(submod, channel, true);
             }
             if !installed && !self.layout && SUBMOD_IDS.contains(&submod.id.as_str()) {

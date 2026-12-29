@@ -2,6 +2,16 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.2
+
+### Neu
+- Die Elbstadt-GUI bringt jetzt die ganze Oberfläche mit: Melder statt Disponent, die Knöpfe und Symbole und dazu die Ladeleiste unten. Den GUI-Installer von AUBMP braucht es dafür nicht mehr. Dabei ist sie ab der nächsten Version von Elbstadt.
+- Vor dem Installieren sichert der Hub, was im Spiel liegt. Beim Deinstallieren kommt genau das zurück, auch die GUI von Auenburg.
+
+### Verbessert
+- Grün wird die Anzeige erst, wenn alle Dateien der Elbstadt-GUI im Spiel liegen.
+- Bringt ein Update von Elbstadt eine neuere GUI mit, setzt der Hub sie gleich mit ein.
+
 ## 2.16.1
 
 ### Verbessert
