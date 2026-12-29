@@ -1,55 +1,145 @@
-//! A mod's own place for the loading bar. The game reads `loading.xml` only from `Data`, never
-//! from a mod, but style sheets named in it do come from the running mod first. So the page
-//! gets one more of those and takes the places from there. The copy in `Data` holds what the
-//! page said before, which keeps every mod without its own sheet as it was.
+//! Elbstadt's interface. The game reads the pages of its windows only from `Data`, never from a
+//! mod, so the hub puts the mod's `2_GUI\Data` there. Those pages fetch pictures and style sheets
+//! from the running mod first. What was there before is kept beside `Data` and comes back when the
+//! interface is removed.
+//!
+//! The loading bar gets a style sheet of its own: the running mod's says where it sits, and the
+//! copy in `Data` holds what the page said before, which keeps the bar of every other mod.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const PAGE: &str = r"UI\Game\Loading\loading.xml";
+use serde_json::{Value, json};
+
+use crate::mods::{sha256_reader, walk};
+
+const PAGE: &str = "UI/Game/Loading/loading.xml";
 /// What the layout does, for every place that offers it.
-pub const ABOUT: &str = "Setzt die Ladeleiste nach unten, damit das Ladebild frei bleibt. Andere Mods sehen aus wie vorher.";
-const SHEET: &str = r"UI\Game\Loading\hub_loading.xml";
-const BACKUP: &str = r"UI\Game\Loading\loading.xml.hub-backup";
+pub const ABOUT: &str = "Setzt die Oberfläche von Elbstadt ins Spiel: Ladeleiste unten, Melder statt Disponent, Knöpfe und Symbole der Mod. Den Melder zeigen dann auch andere Mods.";
+const SHEET: &str = "UI/Game/Loading/hub_loading.xml";
+const SOURCE: &str = "2_GUI/Data";
+const KEPT: &str = "EM4DispatchHub/GUI-Sicherung";
+const LIST: &str = "dateien.json";
+/// Hub 2.16 only moved the loading bar and kept the page beside itself.
+const BACKUP_2_16: &str = "UI/Game/Loading/loading.xml.hub-backup";
 const LINK: &str = "\r\n\t<stylesheet file=\"mod:UI/Game/Loading/hub_loading.xml\" />";
 /// The elements that move, and the names the mod's sheet uses for them.
 const PARTS: [(&str, &str); 3] = [("loading", "hubLoadingText"), ("progressbar", "hubLoadingBar"), (".", "hubLoadingBox")];
 
-pub fn brought_by(mod_dir: &Path) -> bool {
-    mod_dir.join(SHEET).is_file()
+/// A file the hub put into `Data`, and whether another one was there before.
+struct Placed {
+    size: u64,
+    sha256: String,
+    had: bool,
 }
 
+type List = BTreeMap<String, Placed>;
+
+pub fn brought_by(mod_dir: &Path) -> bool {
+    mod_dir.join(SHEET).is_file() && mod_dir.join(SOURCE).join(PAGE).is_file()
+}
+
+/// Asked every second, so the videos only get compared by size.
 pub fn active(game_dir: &Path) -> bool {
     let data = game_dir.join("Data");
-    data.join(SHEET).is_file() && read(&data.join(PAGE)).is_ok_and(|page| page.contains(LINK))
+    let list = load(game_dir);
+    !list.is_empty() && list.iter().all(|(rel, placed)| is_placed(&data.join(rel), placed, rel.ends_with(".xml")))
 }
 
-pub fn install(game_dir: &Path) -> Result<(), String> {
-    if active(game_dir) {
-        return Ok(());
+/// Whether the hub still keeps files of an install, complete or not.
+pub fn left_over(game_dir: &Path) -> bool {
+    !load(game_dir).is_empty()
+}
+
+pub fn install(game_dir: &Path, mod_dir: &Path) -> Result<(), String> {
+    put(game_dir, mod_dir).inspect_err(|_| {
+        let _ = remove(game_dir);
+    })
+}
+
+fn put(game_dir: &Path, mod_dir: &Path) -> Result<(), String> {
+    // Starting from the game's own files, an update never takes an older copy of the mod for one of them.
+    remove(game_dir)?;
+    let (data, kept, source) = (game_dir.join("Data"), game_dir.join(KEPT), mod_dir.join(SOURCE));
+    let (page, own) = split(&read(&source.join(PAGE))?).ok_or("Die loading.xml der Mod ist anders aufgebaut als erwartet")?;
+    let sheet = read(&data.join(PAGE)).ok().and_then(|page| split(&page)).map_or(own, |(_, sheet)| sheet);
+    let mut files: Vec<_> = walk(&source).into_iter().filter(|rel| !rel.eq_ignore_ascii_case(PAGE)).map(|rel| (rel, None)).collect();
+    files.extend([(PAGE.to_string(), Some(encode(&page))), (SHEET.to_string(), Some(encode(&sheet)))]);
+    let mut list = List::new();
+    for (rel, text) in files {
+        let bytes = text.map_or_else(|| fs::read(source.join(&rel)).map_err(|e| format!("{rel}: {e}")), Ok)?;
+        let target = data.join(&rel);
+        let had = target.is_file();
+        if had {
+            write(&kept.join(&rel), &fs::read(&target).map_err(|e| format!("{rel}: {e}"))?)?;
+        }
+        // Listed before the file changes: whatever breaks off in between, the way back is known.
+        list.insert(rel, Placed { size: bytes.len() as u64, sha256: sha256_reader(&bytes[..]).map_err(|e| e.to_string())?, had });
+        save(game_dir, &list)?;
+        write(&target, &bytes)?;
     }
-    let data = game_dir.join("Data");
-    let page = data.join(PAGE);
-    let (new, sheet) = split(&read(&page)?).ok_or("Die loading.xml des Spiels ist anders aufgebaut als erwartet")?;
-    // The page last: until then the game doesn't look at the other two.
-    fs::copy(&page, data.join(BACKUP)).map_err(|e| format!("Sicherung der loading.xml: {e}"))?;
-    write(&data.join(SHEET), &sheet)?;
-    write(&page, &new)
+    Ok(())
 }
 
 pub fn remove(game_dir: &Path) -> Result<(), String> {
-    let data = game_dir.join("Data");
-    // Anything else there came from the GUI installer meanwhile and is newer than the backup.
-    if active(game_dir) {
-        let part = data.join(PAGE).with_extension("part");
-        fs::copy(data.join(BACKUP), &part)
-            .and_then(|_| fs::rename(&part, data.join(PAGE)))
-            .map_err(|e| format!("Die alte loading.xml lässt sich nicht zurückholen: {e}"))?;
+    remove_2_16(game_dir)?;
+    let (data, kept) = (game_dir.join("Data"), game_dir.join(KEPT));
+    let mut list = load(game_dir);
+    while let Some((rel, placed)) = list.pop_first() {
+        let target = data.join(&rel);
+        // Anything else there came from another installer meanwhile and is newer than the kept file.
+        if is_placed(&target, &placed, true) {
+            if placed.had {
+                let old = fs::read(kept.join(&rel)).map_err(|e| format!("Die Sicherung von {rel} fehlt: {e}"))?;
+                write(&target, &old)?;
+            } else {
+                fs::remove_file(&target).map_err(|e| format!("{rel}: {e}"))?;
+            }
+        }
+        save(game_dir, &list)?;
     }
-    for file in [SHEET, BACKUP] {
-        let _ = fs::remove_file(data.join(file));
+    if kept.is_dir() {
+        fs::remove_dir_all(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
+        // Only goes when nothing else lies in there.
+        let _ = kept.parent().map(fs::remove_dir);
     }
     Ok(())
+}
+
+fn remove_2_16(game_dir: &Path) -> Result<(), String> {
+    let data = game_dir.join("Data");
+    let backup = data.join(BACKUP_2_16);
+    if !backup.is_file() {
+        return Ok(());
+    }
+    if read(&data.join(PAGE)).is_ok_and(|page| page.contains(LINK)) {
+        let old = fs::read(&backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+        write(&data.join(PAGE), &old)?;
+    }
+    let _ = fs::remove_file(data.join(SHEET));
+    fs::remove_file(&backup).map_err(|e| format!("{}: {e}", backup.display()))
+}
+
+fn is_placed(path: &Path, placed: &Placed, whole: bool) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.len() == placed.size)
+        && (!whole || fs::File::open(path).and_then(sha256_reader).is_ok_and(|sha| sha == placed.sha256))
+}
+
+fn load(game_dir: &Path) -> List {
+    let Ok(text) = fs::read(game_dir.join(KEPT).join(LIST)) else { return List::new() };
+    let list: Value = serde_json::from_slice(&text).unwrap_or_default();
+    let entry = |(rel, v): (&String, &Value)| {
+        let placed = Placed { size: v["size"].as_u64()?, sha256: v["sha256"].as_str()?.into(), had: v["had"].as_bool()? };
+        crate::mods::safe_rel(rel).then(|| (rel.clone(), placed))
+    };
+    list.as_object().into_iter().flatten().filter_map(entry).collect()
+}
+
+fn save(game_dir: &Path, list: &List) -> Result<(), String> {
+    let list: serde_json::Map<_, _> =
+        list.iter().map(|(rel, p)| (rel.clone(), json!({"size": p.size, "sha256": p.sha256, "had": p.had}))).collect();
+    write(&game_dir.join(KEPT).join(LIST), Value::from(list).to_string().as_bytes())
 }
 
 /// The page with its places taken out, and the sheet that holds them.
@@ -109,10 +199,17 @@ fn read(path: &Path) -> Result<String, String> {
     String::from_utf16(&units).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn write(path: &Path, text: &str) -> Result<(), String> {
-    let bytes: Vec<u8> = [0xFEFF].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+fn encode(text: &str) -> Vec<u8> {
+    [0xFEFF].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect()
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let part: PathBuf = path.with_extension("part");
-    fs::write(&part, bytes).and_then(|()| fs::rename(&part, path)).map_err(|e| format!("{}: {e}", path.display()))
+    let dir = path.parent().map_or(Ok(()), fs::create_dir_all);
+    dir.and_then(|()| fs::write(&part, bytes)).and_then(|()| fs::rename(&part, path)).map_err(|e| {
+        let _ = fs::remove_file(&part);
+        format!("{}: {e}", path.display())
+    })
 }
 
 #[cfg(test)]
@@ -139,27 +236,97 @@ mod tests {
         assert!(split("<page id=\"loading\"></page>").is_none());
     }
 
+    /// A game with its own files and a mod that brings two pages and a video.
+    fn bench(name: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("aublst-layout-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (game, elb) = (root.join("Game"), root.join("Game/Mods/ELBMP"));
+        write(&game.join("Data").join(PAGE), &encode(GAME)).unwrap();
+        write(&game.join("Data/UI/Game/Radar/radar.xml"), b"radar of the game").unwrap();
+        write(&elb.join(SHEET), b"sheet").unwrap();
+        write(&elb.join(SOURCE).join(PAGE), &encode(&GAME.replace("374", "500").replace("bar.dds", "new.dds"))).unwrap();
+        write(&elb.join(SOURCE).join("UI/Game/Radar/radar.xml"), b"radar of the mod").unwrap();
+        write(&elb.join(SOURCE).join("Lang/de/Supervisor/A.mpg"), b"video").unwrap();
+        (game, elb)
+    }
+
+    fn all(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        walk(dir).into_iter().map(|rel| (rel.clone(), fs::read(dir.join(rel)).unwrap())).collect()
+    }
+
     #[test]
-    fn removing_brings_back_the_same_file_but_never_over_a_newer_one() {
-        let game = std::env::temp_dir().join(format!("aublst-layout-{}", std::process::id()));
-        let at = |file: &str| game.join("Data").join(file);
-        fs::create_dir_all(at(PAGE).parent().unwrap()).unwrap();
-        write(&at(PAGE), GAME).unwrap();
-        let before = fs::read(at(PAGE)).unwrap();
-        assert!(!active(&game));
-        install(&game).unwrap();
-        install(&game).unwrap();
+    fn removing_brings_back_every_file_and_leaves_nothing_behind() {
+        let (game, elb) = bench("back");
+        let data = game.join("Data");
+        let before = all(&data);
+        assert!(brought_by(&elb) && !active(&game));
+        install(&game, &elb).unwrap();
+        install(&game, &elb).unwrap();
+        assert!(active(&game));
+        assert_eq!(fs::read(data.join("UI/Game/Radar/radar.xml")).unwrap(), b"radar of the mod");
+        assert_eq!(fs::read(data.join("Lang/de/Supervisor/A.mpg")).unwrap(), b"video");
+        // Other mods keep the bar where the game had it.
+        let sheet = read(&data.join(SHEET)).unwrap();
+        assert!(sheet.contains("x=\"374\"") && sheet.contains("bar.dds"));
+
+        // An update of the mod replaces the files, not what is kept of the game.
+        write(&elb.join(SOURCE).join("UI/Game/Radar/radar.xml"), b"newer radar of the mod").unwrap();
+        install(&game, &elb).unwrap();
+        assert_eq!(fs::read(data.join("UI/Game/Radar/radar.xml")).unwrap(), b"newer radar of the mod");
+        assert!(read(&data.join(SHEET)).unwrap().contains("x=\"374\""));
+
+        remove(&game).unwrap();
+        assert_eq!(all(&data), before);
+        assert!(!active(&game) && !game.join("EM4DispatchHub").exists());
+        let _ = fs::remove_dir_all(game.parent().unwrap());
+    }
+
+    #[test]
+    fn a_file_changed_meanwhile_stays_and_is_kept_by_the_next_install() {
+        let (game, elb) = bench("newer");
+        let radar = game.join("Data/UI/Game/Radar/radar.xml");
+        install(&game, &elb).unwrap();
+        fs::write(&radar, "radar of an installer").unwrap();
+        assert!(!active(&game) && left_over(&game));
+        install(&game, &elb).unwrap();
         assert!(active(&game));
         remove(&game).unwrap();
-        assert_eq!(fs::read(at(PAGE)).unwrap(), before);
-        assert!(!at(SHEET).exists() && !at(BACKUP).exists());
+        assert_eq!(fs::read(&radar).unwrap(), b"radar of an installer");
 
-        install(&game).unwrap();
-        let newer = GAME.replace("374", "300");
-        write(&at(PAGE), &newer).unwrap();
-        assert!(!active(&game));
+        install(&game, &elb).unwrap();
+        fs::write(&radar, "radar of an installer").unwrap();
         remove(&game).unwrap();
-        assert_eq!(read(&at(PAGE)).unwrap(), newer);
-        let _ = fs::remove_dir_all(&game);
+        assert_eq!(fs::read(&radar).unwrap(), b"radar of an installer");
+        let _ = fs::remove_dir_all(game.parent().unwrap());
+    }
+
+    #[test]
+    fn a_failed_install_undoes_itself() {
+        let (game, elb) = bench("fail");
+        let before = all(&game.join("Data"));
+        // A folder in the way of the last file.
+        fs::create_dir_all(game.join("Data").join(SHEET)).unwrap();
+        assert!(install(&game, &elb).is_err());
+        assert!(!active(&game));
+        fs::remove_dir(game.join("Data").join(SHEET)).unwrap();
+        assert_eq!(all(&game.join("Data")), before);
+        let _ = fs::remove_dir_all(game.parent().unwrap());
+    }
+
+    #[test]
+    fn the_loading_bar_of_hub_2_16_gives_way() {
+        let (game, elb) = bench("2_16");
+        let data = game.join("Data");
+        let before = all(&data);
+        let (page, sheet) = split(GAME).unwrap();
+        fs::copy(data.join(PAGE), data.join(BACKUP_2_16)).unwrap();
+        write(&data.join(SHEET), &encode(&sheet)).unwrap();
+        write(&data.join(PAGE), &encode(&page)).unwrap();
+        assert!(!active(&game));
+        install(&game, &elb).unwrap();
+        assert!(active(&game) && !data.join(BACKUP_2_16).exists());
+        remove(&game).unwrap();
+        assert_eq!(all(&data), before);
+        let _ = fs::remove_dir_all(game.parent().unwrap());
     }
 }

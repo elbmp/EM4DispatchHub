@@ -1036,16 +1036,18 @@ impl AdapterApp {
     /// The patch only gets told: applying it would mean shipping a modified game exe.
     fn game_checks(&mut self, ui: &mut Ui) {
         self.check_marks(ui);
+        // Without a mod to complete a broken install from, removing it is what's left.
+        let remove = self.layout || (self.layout_source().is_none() && layout::left_over(Path::new(&self.game_dir)));
         let lock = if self.game_running {
             Some("Erst das Spiel beenden.")
-        } else if !self.layout && !self.layout_at_hand() {
+        } else if !self.layout && !remove && self.layout_source().is_none() {
             Some("Keine installierte Version von Elbstadt bringt die GUI mit.")
         } else {
             None
         };
-        let label = if self.layout { with_icon(icon::TRASH, "Elbstadt-GUI deinstallieren") } else { with_icon(icon::DOWNLOAD, "Elbstadt-GUI installieren") };
+        let label = if remove { with_icon(icon::TRASH, "Elbstadt-GUI deinstallieren") } else { with_icon(icon::DOWNLOAD, "Elbstadt-GUI installieren") };
         if ui.add_enabled(lock.is_none(), egui::Button::new(label)).on_disabled_hover_text(lock.unwrap_or_default()).clicked() {
-            self.set_layout(!self.layout);
+            self.set_layout(!remove);
         }
         ui.add(egui::Label::new(RichText::new(layout::ABOUT).size(12.5).color(theme::dim())).wrap());
     }
@@ -1065,7 +1067,7 @@ impl AdapterApp {
             (None, _) => no_exe,
             (_, true) => (theme::GOOD, "GUI installiert", "Das ist die Elbstadt-GUI."),
             (Some(Gui::Missing), false) => (theme::BAD, "Keine GUI installiert", "Das Spiel zeigt seine eigene Oberfläche."),
-            (Some(_), false) => (theme::WARN, "Veraltete GUI installiert", "Das Spiel zeigt die Oberfläche von Auenburg."),
+            (Some(_), false) => (theme::WARN, "Veraltete GUI installiert", "Die GUI von Auenburg, oder die von Elbstadt ist unvollständig."),
         };
         let items = [(icon::MEMORY, patch, Some(EM4P)), (icon::MONITOR, gui, None)];
         ui.columns(2, |cols| {
@@ -1089,12 +1091,16 @@ impl AdapterApp {
 
     pub fn set_layout(&mut self, on: bool) {
         let game = Path::new(&self.game_dir);
-        let result = if on { layout::install(game) } else { layout::remove(game) };
+        let result = match self.layout_source() {
+            _ if !on => layout::remove(game),
+            Some(source) => layout::install(game, &source),
+            None => Err("Keine installierte Version von Elbstadt bringt die GUI mit".into()),
+        };
         self.layout = layout::active(game);
         match result {
             Ok(()) => {
                 self.want_layout(on);
-                self.note(Level::Good, if on { "Elbstadt-GUI installiert" } else { "Elbstadt-GUI deinstalliert, die vorige Datei ist zurück" });
+                self.note(Level::Good, if on { "Elbstadt-GUI installiert" } else { "Elbstadt-GUI deinstalliert, die vorigen Dateien sind zurück" });
             }
             Err(e) => self.fail(format!("Elbstadt-GUI: {e}")),
         }
@@ -1110,10 +1116,11 @@ impl AdapterApp {
         !self.layout && self.active().is_some_and(|c| layout::brought_by(&self.mods_dir().join(&c.folder)))
     }
 
-    /// Whether any installed Elbstadt brings the layout, a working copy counts too.
-    fn layout_at_hand(&self) -> bool {
+    /// The installed Elbstadt to take the layout from: the chosen one first, a working copy counts too.
+    fn layout_source(&self) -> Option<PathBuf> {
         let mods = self.mods_dir();
-        self.configs.iter().any(|c| SUBMOD_IDS.contains(&c.mod_id.as_str()) && layout::brought_by(&mods.join(&c.folder)))
+        let ours = self.active().into_iter().chain(&self.configs).filter(|c| SUBMOD_IDS.contains(&c.mod_id.as_str()));
+        ours.map(|c| mods.join(&c.folder)).find(|dir| layout::brought_by(dir))
     }
 
     /// A folder or config box: name large, full path below. Yellow while nothing is
