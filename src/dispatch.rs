@@ -169,7 +169,7 @@ impl AdapterApp {
     pub fn next_step(&self, rows: &[StatusRow; 4]) -> (Color32, String, String) {
         let name = self.active_name().unwrap_or_else(|| "der Mod".into());
         if self.session.is_none() && !self.ready() {
-            return (theme::OFF, "Nicht verbunden".into(), "Es fehlt noch der Spielordner oder die Mod.".into());
+            return (theme::OFF, "Nicht verbunden".into(), "Wähl zuerst den Spielordner auf der Seite Spiel und unten eine Mod.".into());
         }
         if self.session.is_none() {
             return (theme::OFF, "Nicht verbunden".into(), "Fordere einen Code an und starte dann das Spiel.".into());
@@ -181,7 +181,7 @@ impl AdapterApp {
             return (theme::WARN, "Jetzt das Spiel starten".into(), format!("Unten rechts, mit {name}."));
         }
         if rows[2].0 != theme::GOOD {
-            return (theme::WARN, "Jetzt eine Runde starten".into(), "Die Mod meldet sich beim Rundenstart.".into());
+            return (theme::WARN, "Jetzt eine Runde starten".into(), "Sobald sie läuft, verbindet sich die Mod von selbst.".into());
         }
         if rows[3].0 != theme::GOOD {
             return (theme::WARN, rows[3].3.into(), rows[3].2.clone());

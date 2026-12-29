@@ -168,8 +168,12 @@ fn dev_flag_on(mod_dir: &Path) -> bool {
     })
 }
 
-/// The dispatch configs in 4_LST whose server_path doesn't name `host`, by file name.
+/// The same dispatch centre under Elbstadt's own address.
+const ELBSTADT_HOST: &str = "lst.elbmp.de";
+
+/// The dispatch configs in 4_LST whose server_path names neither `host` nor its second address, by file name.
 fn foreign_configs(mod_dir: &Path, host: &str) -> (usize, Vec<String>) {
+    let ours = |server: &str| server.eq_ignore_ascii_case(host) || (host_of(mods::SERVER) == host && server.eq_ignore_ascii_case(ELBSTADT_HOST));
     let mut configs: Vec<(String, String)> = fs::read_dir(mod_dir.join("4_LST"))
         .into_iter()
         .flatten()
@@ -183,7 +187,7 @@ fn foreign_configs(mod_dir: &Path, host: &str) -> (usize, Vec<String>) {
         })
         .collect();
     configs.sort();
-    let foreign = configs.iter().filter(|(_, server)| !host_of(server).eq_ignore_ascii_case(host)).map(|(name, _)| name.clone()).collect();
+    let foreign = configs.iter().filter(|(_, server)| !ours(host_of(server))).map(|(name, _)| name.clone()).collect();
     (configs.len(), foreign)
 }
 
@@ -680,7 +684,7 @@ impl Page {
             let host = host_of(&server);
             let foreign = c.foreign_configs.iter().map(|n| format!("4_LST/{n}")).collect::<Vec<_>>().join(", ");
             let ok = foreign.is_empty();
-            check(ok, format!("Leitstellen-Config zeigt {}auf {host}", if ok { "" } else { "nicht " }), foreign);
+            check(ok, if ok { "Leitstellen-Config zeigt auf die Leitstelle".into() } else { format!("Leitstellen-Config zeigt nicht auf {host} oder {ELBSTADT_HOST}") }, foreign);
         }
         if c.dev_flag {
             check(self.dev_flag_ok, "Entwickler-Schalter ist an: ORGL_DEV = true".into(), DEV_FLAG_FILE.into());
@@ -930,8 +934,8 @@ impl Page {
             }
             None if Arc::strong_count(&self.comparing) > 1 => {
                 let (i, n) = *self.counting.lock().unwrap();
-                ui.add(theme::progress(if n > 0 { i as f32 / n as f32 } else { 0.0 }, format!("Vergleiche mit {}", self.base_folder)));
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
+                let numbers = if n > 0 { format!("{i} von {n}") } else { String::new() };
+                theme::progress(ui, ui.available_width(), (n > 0).then(|| i as f32 / n as f32), &format!("Vergleiche mit {}", self.base_folder), &numbers);
             }
             None => small(ui, "Kein Vergleich möglich."),
         }
@@ -1002,14 +1006,15 @@ impl Page {
             ui.set_height(66.0);
             if self.busy() {
                 let s = self.status.lock().unwrap();
-                let (text, done, total) = if self.busy {
-                    (s.text.clone(), s.done, s.total)
+                let (text, done, total, numbers) = if self.busy {
+                    (s.text.clone(), s.done, s.total, mods::size_progress(s.done, s.total))
                 } else {
                     let (i, n) = *self.counting.lock().unwrap();
-                    ("Prüfe den Ordner noch einmal".to_string(), i as u64, n as u64)
+                    ("Prüfe den Ordner noch einmal".to_string(), i as u64, n as u64, format!("{i} von {n}"))
                 };
-                ui.centered_and_justified(|ui| ui.add(theme::progress(if total > 0 { done as f32 / total as f32 } else { 0.0 }, text)));
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
+                ui.add_space(17.0);
+                let numbers = if total > 0 { numbers } else { String::new() };
+                theme::progress(ui, ui.available_width(), (total > 0).then(|| done as f32 / total as f32), &text, &numbers);
                 return;
             }
             let done = matches!(self.result, Some(Ok(_)));
@@ -1061,8 +1066,7 @@ impl Page {
     fn size(&self) -> String {
         match &self.delta {
             Some(Ok(d)) => {
-                let mb = format!("{:.1}", d.upload_bytes() as f64 / 1048576.0).replace('.', ",");
-                format!("{} eigene Dateien, höchstens {mb} MB", d.upload.len())
+                format!("{} eigene Dateien, höchstens {}", d.upload.len(), mods::size_text(d.upload_bytes()))
             }
             _ => String::new(),
         }
@@ -1284,6 +1288,9 @@ mod tests {
         assert_eq!(foreign_configs(&root, "game.aublst.de"), (0, vec![]));
         put("4_LST/AUBMP.cfg", "\u{feff}{\"server_path\":\"https://game.aublst.de/backend/api.php\"}");
         put("4_LST/notes.txt", "x");
+        assert_eq!(foreign_configs(&root, "game.aublst.de"), (1, vec![]));
+        put("4_LST/AUBMP.cfg", "{\"server_path\":\"https://lst.elbmp.de/backend/api.php\"}");
+        assert_eq!(foreign_configs(&root, "localhost"), (1, vec!["AUBMP.cfg".to_string()]));
         assert_eq!(foreign_configs(&root, "game.aublst.de"), (1, vec![]));
         put("4_LST/Lokal.cfg", "{\"server_path\":\"http://localhost:8080/backend/api.php\"}");
         assert_eq!(foreign_configs(&root, "game.aublst.de"), (2, vec!["Lokal.cfg".to_string()]));

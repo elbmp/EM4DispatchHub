@@ -2,6 +2,25 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.0
+
+### Neu
+- Die Seite Neuigkeiten zeigt auch, was sich an der Leitstelle geändert hat.
+- Elbstadt-GUI: Die Ladeleiste sitzt unten, unter dem Bild. Der Hub setzt sie beim Installieren mit ein, wenn der Haken gesetzt ist. Auf der Seite Spiel lässt sie sich einsetzen und entfernen. Andere Mods sehen aus wie vorher.
+- Ist Elbstadt gewählt und die Elbstadt-GUI fehlt, weist der Hub unten in der Leiste darauf hin.
+- Schnee, Feuerwerk und die anderen Effekte zur Jahreszeit lassen sich auf der Seite Spiel unter "Hub" ausschalten.
+
+### Verbessert
+- Die Mod kommt jetzt von download.elbmp.de. Ist die Adresse nicht erreichbar, lädt der Hub wie bisher von dl.aublst.de.
+- Viele Texte im Hub sind kürzer und klarer.
+- Der GUI-Installer von AUBMP lässt sich auf der Seite Spiel starten. Den Pfad zum Ordner Data kopiert der Hub vorher in die Zwischenablage.
+- Der Hub zeigt vor einem Update die genaue Downloadgröße. Er vergleicht dafür deine installierten Dateien mit der neuen Version.
+- Neue Fortschrittsbalken beim Installieren, Aktualisieren und Veröffentlichen. Du siehst den aktuellen Schritt, die Menge und den Anteil in Prozent.
+
+### Behoben
+- Der Schnee hat den Hub auf manchen Rechnern ruckeln lassen. Kommt ein Rechner nicht mit, bleibt das Bild nach ein paar Sekunden stehen. Während das Spiel läuft, bewegt sich nichts mehr.
+- Auch die Wartekreise und die Fortschrittsbalken haben den ganzen Hub ständig neu gezeichnet. Sie brauchen jetzt weniger Leistung und stehen auf langsamen Rechnern still.
+
 ## 2.15.0
 
 ### Neu

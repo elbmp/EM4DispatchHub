@@ -8,6 +8,7 @@ mod discord;
 mod dispatch;
 mod gamecfg;
 mod images;
+mod layout;
 mod mods;
 mod notes;
 mod publish;
@@ -51,11 +52,14 @@ const REG_EMLST_CONFIG: &str = "SelectedConfigPath";
 const SUBMOD_IDS: [&str; 3] = ["ELBMP", "AUBPlus", "AUBMP_Hypax_Submod"];
 /// The config before the current one, for the switch.
 const REG_LAST_CONFIG: &str = "HubLastConfig";
+const REG_SEASON: &str = "SeasonalEffects";
 const REG_MOD_CODES: &str = "ModAccessCodes";
 const REG_MOD_CHANNEL: &str = "ModChannel";
 const REG_NEWS_SEEN: &str = "NewsSeen";
 const REG_PROFILES: &str = "WindowProfiles";
 const REG_DISCORD_JOIN: &str = "DiscordJoin";
+const REG_LAYOUT: &str = "ElbstadtGui";
+const REG_NARROW: &str = "NarrowRail";
 const DEFAULT_GAME_DIR: &str = r"C:\Program Files\sixteentons entertainment\Emergency4";
 const DEFAULT_SYNC_FILE: &str = "input.txt";
 const BAR_BUTTON: f32 = 46.0;
@@ -67,6 +71,7 @@ const EM4P: &str = "https://github.com/annabelsandford/em4_mem_patch";
 const DISCORD: &str = "https://discord.gg/GwDf2mdtpY";
 /// AUBMP ships its interface installer and deinstaller here.
 const GUI_FOLDER: &str = r"Mods\AUBMP\2_GUI";
+const GUI_INSTALLER: &str = "gui_installer_11.exe";
 // From steamapps\appmanifest_757210.acf and the game's steam_appid.txt.
 const STEAM_VALIDATE: &str = "steam://validate/757210";
 /// Where the hub keeps logfile.txt of the last crash: the next game start overwrites the original.
@@ -162,11 +167,11 @@ impl Tab {
     fn heading(&self) -> (&'static str, &'static str) {
         match self {
             Tab::Dispatch => ("Leitstelle", "Spiel mit der Web-Leitstelle verbinden"),
-            Tab::Submod(_) => ("Submods", "Installieren und aktuell halten"),
-            Tab::Access => ("Zugänge", "Private Kanäle freischalten"),
-            Tab::Publish => ("Veröffentlichen", "Neue Version eines Submods hochladen"),
-            Tab::News => ("Neuigkeiten", "Änderungen an Submods und Hub"),
-            Tab::Game => ("Spiel", "Ordner, Config und Einstellungen von EM4"),
+            Tab::Submod(_) => ("Modifikationen", "Installieren und aktuell halten"),
+            Tab::Access => ("Zugänge", "Für Tester: Vorabversionen freischalten"),
+            Tab::Publish => ("Veröffentlichen", "Neue Version einer Modifikation hochladen"),
+            Tab::News => ("Neuigkeiten", "Änderungen an Modifikationen, Hub und Leitstelle"),
+            Tab::Game => ("Spiel", "Ordner, Oberfläche und Einstellungen von Emergency 4"),
         }
     }
 
@@ -204,6 +209,7 @@ struct AdapterApp {
     config_state: Pick,
     session: Option<Session>,
     desk: desk::Desk,
+    seasonal: bool,
     /// From `--date`, to look at another season.
     day: Option<chrono::NaiveDate>,
     http: ureq::Agent,
@@ -238,6 +244,13 @@ struct AdapterApp {
     settings: Option<Settings>,
     exe_info: Option<setup::ExeInfo>,
     gui: Option<setup::Gui>,
+    /// Elbstadt's own interface: in the game's `Data` or not, and whether the player wants it there.
+    layout: bool,
+    layout_wanted: bool,
+    /// The rail shows only icons.
+    narrow: bool,
+    /// Ticked while installing, put in place once the mod is there.
+    layout_due: bool,
     // Everything that talks to the mod server runs in a thread, so the dispatch page never
     // waits on it. An answer waits here until the window takes it.
     catalog: Arc<Mutex<Option<Result<mods::Catalog, String>>>>,
@@ -256,6 +269,8 @@ struct AdapterApp {
     /// The running install, by mod id; one at a time.
     job: Option<(String, Arc<Mutex<mods::Job>>)>,
     job_result: Option<(String, Result<String, String>)>,
+    /// What an update loads, by game folder, mod, version and installed version.
+    sizes: HashMap<[String; 4], submod::SizeSlot>,
     /// What lies in the mod folders, by folder.
     installed: HashMap<String, mods::Installed>,
     installed_checked: Option<Instant>,
@@ -263,6 +278,7 @@ struct AdapterApp {
     open_release: Option<String>,
     /// The hub's own releases from GitHub; the submod's come with the catalog.
     hub_news: Arc<Mutex<Vec<mods::Release>>>,
+    dispatch_news: Arc<Mutex<Vec<mods::Release>>>,
     /// "Elbstadt 0.5.8" or "Hub 2.6.6", the entry open on the news page.
     news_pick: Option<String>,
     /// The submod or "Hub" the news page is narrowed to.
@@ -289,6 +305,7 @@ impl AdapterApp {
             config_state: Pick::Missing,
             session: None,
             desk: desk::Desk::load(),
+            seasonal: read_setting(REG_SEASON, "1") == "1",
             day: None,
             http: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(10)))
@@ -319,6 +336,10 @@ impl AdapterApp {
             settings: None,
             exe_info: None,
             gui: None,
+            layout: false,
+            layout_wanted: read_setting(REG_LAYOUT, "1") != "0",
+            narrow: read_setting(REG_NARROW, "0") == "1",
+            layout_due: false,
             catalog: Arc::default(),
             catalog_state: None,
             submods: Vec::new(),
@@ -330,10 +351,12 @@ impl AdapterApp {
             before_code: None,
             job: None,
             job_result: None,
+            sizes: HashMap::new(),
             installed: HashMap::new(),
             installed_checked: None,
             open_release: None,
             hub_news: Arc::default(),
+            dispatch_news: Arc::default(),
             news_pick: None,
             news_filter: None,
             news_seen: read_setting(REG_NEWS_SEEN, ""),
@@ -376,6 +399,11 @@ impl AdapterApp {
             Ok(list) => *news.lock().unwrap() = list,
             Err(e) => log_error(&format!("Hub-Neuigkeiten: {e}")),
         });
+        let news = self.dispatch_news.clone();
+        std::thread::spawn(move || match mods::fetch_dispatch_news(&mods::server()) {
+            Ok(list) => *news.lock().unwrap() = list,
+            Err(e) => log_error(&format!("Leitstellen-Neuigkeiten: {e}")),
+        });
         let idle = self.update.lock().unwrap().is_none() && !self.update_busy.swap(true, Ordering::SeqCst);
         if idle {
             self.update_auto = false;
@@ -394,7 +422,7 @@ impl AdapterApp {
         if self.session.is_some() {
             Some("wird nach dem Trennen installiert")
         } else if self.job.is_some() {
-            Some("wird installiert, sobald der Submod fertig ist")
+            Some("wird installiert, sobald die Mod fertig ist")
         } else if self.publish.busy() {
             Some("wird nach dem Hochladen installiert")
         } else {
@@ -470,6 +498,7 @@ impl AdapterApp {
         let dir = Path::new(&self.game_dir);
         self.exe_info = setup::game_exe(dir).and_then(|exe| setup::exe_info(&exe));
         self.gui = setup::is_game_dir(dir).then(|| setup::gui_state(dir));
+        self.layout = layout::active(dir);
         self.game_cfg = if matches!(self.game_dir_state, Pick::Ok) && !dir.join(gamecfg::FILE).is_file() {
             Err("Noch keine em4.cfg. Das Spiel legt sie beim ersten Start an.".into())
         } else {
@@ -698,8 +727,14 @@ impl AdapterApp {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 11.0;
+            if self.narrow {
+                ui.add_space(5.0);
+            }
             if let Some(logo) = self.images.get("builtin:hub").ready() {
                 ui.add(egui::Image::from_texture((logo.id(), Vec2::splat(34.0))));
+            }
+            if self.narrow {
+                return;
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -710,12 +745,14 @@ impl AdapterApp {
         ui.add_space(12.0);
         self.nav(ui, Tab::Dispatch, "Leitstelle", false);
         let submods = self.submods.clone();
-        let group = if submods.len() == 1 { "Submod" } else { "Submods" };
+        let group = if submods.len() == 1 { "Modifikation" } else { "Modifikationen" };
         ui.add_space(12.0);
-        ui.add(egui::Label::new(RichText::new(group).size(12.0).family(theme::semibold()).color(theme::dim())).selectable(false));
-        ui.add_space(2.0);
+        if !self.narrow {
+            ui.add(egui::Label::new(RichText::new(group).size(12.0).family(theme::semibold()).color(theme::dim())).selectable(false));
+            ui.add_space(2.0);
+        }
         let publish = self.publish.operator() || self.publish.forced;
-        let below = (3.0 + f32::from(u8::from(publish))) * (NAV_HEIGHT + 3.0) + 7.0;
+        let below = (4.0 + f32::from(u8::from(publish))) * (NAV_HEIGHT + 3.0) + 7.0;
         egui::ScrollArea::vertical().id_salt("rail").auto_shrink([false, true]).max_height((ui.available_height() - below).max(60.0)).show(ui, |ui| {
             for submod in &submods {
                 self.nav_submod(ui, submod);
@@ -730,15 +767,21 @@ impl AdapterApp {
             self.nav(ui, Tab::Publish, "Veröffentlichen", false);
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            let label = if self.narrow { "Leiste ausklappen" } else { "Leiste einklappen" };
+            if self.nav_line(ui, false, icon::SIDEBAR, label, false) {
+                self.narrow = !self.narrow;
+                write_setting(REG_NARROW, if self.narrow { "1" } else { "0" });
+            }
             self.nav(ui, Tab::Game, "Spiel", false);
             let unread = self.tab != Tab::News && self.unread_news();
             self.nav(ui, Tab::News, "Neuigkeiten", unread);
         });
     }
 
-    fn nav_row(&mut self, ui: &mut Ui, tab: Tab, height: f32, name: &str) -> (egui::Rect, Color32) {
-        let (rect, item) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click());
-        let on = self.tab == tab;
+    /// The ground of an entry, the colour of its text and whether it was clicked. The narrow
+    /// rail has no room for names, there they show on hover.
+    fn nav_row(&self, ui: &mut Ui, on: bool, height: f32, name: &str) -> (egui::Rect, Color32, bool) {
+        let (rect, mut item) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click());
         item.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
         let lit = on || item.hovered() || item.has_focus();
         if lit {
@@ -748,28 +791,50 @@ impl AdapterApp {
             let bar = egui::Rect::from_min_size(egui::pos2(rect.left() - 12.0, rect.top() + 8.0), vec2(4.0, rect.height() - 16.0));
             ui.painter().rect_filled(bar, egui::CornerRadius { ne: 2, se: 2, ..Default::default() }, theme::bright());
         }
-        if item.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            self.tab = tab;
+        if self.narrow {
+            item = item.on_hover_text(name);
         }
-        (rect, if lit { theme::STRONG } else { theme::TEXT })
+        let clicked = item.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+        (rect, if lit { theme::STRONG } else { theme::TEXT }, clicked)
     }
 
     fn nav(&mut self, ui: &mut Ui, tab: Tab, label: &str, mark: bool) {
-        let glyph = tab.icon();
-        let (rect, color) = self.nav_row(ui, tab, NAV_HEIGHT, label);
-        let painter = ui.painter();
-        painter.text(rect.left_center() + vec2(24.0, 0.0), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(19.0), color);
-        painter.text(rect.left_center() + vec2(50.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), color);
-        if mark {
-            painter.circle_filled(rect.right_center() - vec2(16.0, 0.0), 4.0, theme::bright());
+        if self.nav_line(ui, self.tab == tab, tab.icon(), label, mark) {
+            self.tab = tab;
         }
+    }
+
+    fn nav_line(&self, ui: &mut Ui, on: bool, glyph: &str, label: &str, mark: bool) -> bool {
+        let (rect, color, clicked) = self.nav_row(ui, on, NAV_HEIGHT, label);
+        let painter = ui.painter();
+        let icon_x = if self.narrow { rect.width() / 2.0 } else { 24.0 };
+        painter.text(rect.left_center() + vec2(icon_x, 0.0), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(19.0), color);
+        if !self.narrow {
+            painter.text(rect.left_center() + vec2(50.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), color);
+        }
+        if mark {
+            let at = if self.narrow { rect.right_top() + vec2(-9.0, 11.0) } else { rect.right_center() - vec2(16.0, 0.0) };
+            painter.circle_filled(at, 4.0, theme::bright());
+        }
+        clicked
     }
 
     fn nav_submod(&mut self, ui: &mut Ui, submod: &Rc<Submod>) {
         let (glyph, state, state_color, spoken) = self.submod_state(submod);
-        let (rect, color) = self.nav_row(ui, Tab::Submod(submod.id.clone()), 58.0, &format!("{}, {spoken}", submod.name));
+        let tab = Tab::Submod(submod.id.clone());
+        let height = if self.narrow { 46.0 } else { 58.0 };
+        let (rect, color, clicked) = self.nav_row(ui, self.tab == tab, height, &format!("{}, {spoken}", submod.name));
+        if clicked {
+            self.tab = tab;
+        }
         let picture = self.submod_icon(submod);
-        tile(ui, egui::Rect::from_center_size(rect.left_center() + vec2(26.0, 0.0), Vec2::splat(36.0)), picture.as_ref(), &submod.name);
+        let center = if self.narrow { rect.center() } else { rect.left_center() + vec2(26.0, 0.0) };
+        let icon = egui::Rect::from_center_size(center, Vec2::splat(36.0));
+        tile(ui, icon, picture.as_ref(), &submod.name);
+        if self.narrow {
+            ui.painter().circle(icon.right_bottom() - vec2(3.0, 3.0), 5.0, state_color, Stroke::new(2.0, theme::chrome()));
+            return;
+        }
         let painter = ui.painter().with_clip_rect(rect.shrink(4.0));
         painter.text(rect.left_center() + vec2(54.0, -10.0), egui::Align2::LEFT_CENTER, &submod.name, egui::FontId::new(13.5, theme::semibold()), color);
         pill(&painter, rect.left_center() + vec2(53.0, 11.0), egui::Align2::LEFT_CENTER, &format!("{glyph} {state}"), state_color);
@@ -932,8 +997,8 @@ impl AdapterApp {
             }
             let open_crash = ui
                 .add_enabled(crashed_at.is_some(), egui::Button::new(with_icon(icon::WARN, "Letzter Absturz")))
-                .on_hover_text("Das Log des Spiels, das zuletzt abgestürzt ist. Während einer Sitzung geht es ohne Namen und IP-Adressen auch an den Betreiber der Leitstelle.")
-                .on_disabled_hover_text("Noch kein Absturz. Der Hub hebt das Log auf, wenn das Spiel abstürzt, während er offen ist.");
+                .on_hover_text("Das Log vom letzten Absturz. War der Hub dabei mit der Leitstelle verbunden, hat er es auch an deren Betreiber geschickt, ohne Namen und IP-Adressen.")
+                .on_disabled_hover_text("Noch kein Absturz. Stürzt das Spiel ab, während der Hub offen ist, liegt hier das Log.");
             if open_crash.clicked() {
                 shell_open(&crash.display().to_string());
             }
@@ -974,28 +1039,51 @@ impl AdapterApp {
     /// Only tells: patching would mean shipping a modified game exe, and the GUI installer is
     /// AUBMP's, the player runs it. A warning's title opens where the fix is.
     fn game_checks(&self, ui: &mut Ui) {
+        self.check_marks(ui);
+        let game = Path::new(&self.game_dir);
+        let installer = game.join(GUI_FOLDER).join(GUI_INSTALLER);
+        let lock = if self.game_running {
+            Some("Erst das Spiel beenden.")
+        } else if !installer.is_file() {
+            Some(r"Der Installer fehlt. Er gehört in den Ordner Mods\AUBMP\2_GUI.")
+        } else {
+            None
+        };
+        let button = ui.add_enabled(lock.is_none(), egui::Button::new(with_icon(icon::MONITOR, "Auenburg-GUI installieren")));
+        if button.on_hover_text(installer.display().to_string()).on_disabled_hover_text(lock.unwrap_or_default()).clicked() {
+            // It takes no folder on the command line.
+            ui.ctx().copy_text(game.join("Data").display().to_string());
+            if !shell_open(&installer.display().to_string()) {
+                self.fail("Der GUI-Installer wurde nicht gestartet".into());
+            }
+        }
+        let text = "Der Installer fragt nach dem Ordner Data. Der Hub hat den Pfad dann schon kopiert, füg ihn mit Strg+V ein.";
+        ui.add(egui::Label::new(RichText::new(text).size(12.5).color(theme::dim())).wrap());
+    }
+
+    fn check_marks(&self, ui: &mut Ui) {
         use setup::Gui;
         let no_exe = (theme::OFF, "Keine Spiel-Exe", "Erst den Spielordner wählen.");
         let patch = match self.exe_info {
             None => no_exe,
-            Some(info) if info.large_address => (theme::GOOD, "4-GB-Patch aktiv", "Das Spiel darf bis zu 4 GB Speicher nutzen."),
+            Some(info) if info.large_address => (theme::GOOD, "4-GB-Patch aktiv", "Das Spiel kann bis zu 4 GB Arbeitsspeicher nutzen."),
             Some(info) if info.steam_drm => {
-                (theme::WARN, "4-GB-Patch fehlt", "Steam-Fassung ohne Patch. Das Spiel nutzt höchstens 2 GB Speicher.")
+                (theme::WARN, "4-GB-Patch fehlt", "Steam-Fassung ohne Patch. Das Spiel kann höchstens 2 GB Arbeitsspeicher nutzen.")
             }
-            Some(_) => (theme::WARN, "4-GB-Patch fehlt", "Das Spiel nutzt höchstens 2 GB Speicher."),
+            Some(_) => (theme::WARN, "4-GB-Patch fehlt", "Das Spiel kann höchstens 2 GB Arbeitsspeicher nutzen."),
         };
         let gui = match self.gui {
             None => no_exe,
             Some(Gui::Installed) => (theme::GOOD, "GUI installiert", "Das Spiel zeigt die Oberfläche von Auenburg."),
             Some(Gui::Missing) => {
-                (theme::WARN, "GUI fehlt", "Das Spiel zeigt die Original-Oberfläche. In 2_GUI gui_installer_11.exe ausführen.")
+                (theme::WARN, "GUI fehlt", "Das Spiel zeigt die Original-Oberfläche.")
             }
             Some(Gui::Partial) => {
-                (theme::WARN, "GUI unvollständig", "Einige Dateien weichen vom Installer ab. In 2_GUI gui_installer_11.exe noch einmal ausführen.")
+                (theme::WARN, "GUI unvollständig", "Einige Dateien weichen vom Installer ab. Führ ihn noch einmal aus.")
             }
         };
         let folder = Path::new(&self.game_dir).join(GUI_FOLDER).display().to_string();
-        let items = [(icon::MEMORY, patch, EM4P.to_string(), "EM4P öffnen"), (icon::MONITOR, gui, folder, "2_GUI öffnen")];
+        let items = [(icon::MEMORY, patch, EM4P.to_string(), "Patch im Browser öffnen"), (icon::MONITOR, gui, folder, "Ordner mit dem Installer öffnen")];
         ui.columns(2, |cols| {
             for (ui, (glyph, (color, title, detail), target, action)) in cols.iter_mut().zip(items) {
                 ui.horizontal(|ui| {
@@ -1009,6 +1097,44 @@ impl AdapterApp {
                     }
                 });
             }
+        });
+    }
+
+    pub fn set_layout(&mut self, on: bool) {
+        let game = Path::new(&self.game_dir);
+        let result = if on { layout::install(game) } else { layout::remove(game) };
+        self.layout = layout::active(game);
+        match result {
+            Ok(()) => {
+                self.want_layout(on);
+                self.note(Level::Good, if on { "Elbstadt-GUI eingesetzt" } else { "Elbstadt-GUI entfernt, die vorige Datei ist zurück" });
+            }
+            Err(e) => self.fail(format!("Elbstadt-GUI: {e}")),
+        }
+    }
+
+    pub fn want_layout(&mut self, on: bool) {
+        self.layout_wanted = on;
+        write_setting(REG_LAYOUT, if on { "1" } else { "0" });
+    }
+
+    /// Whether the chosen mod brings a layout the game doesn't show yet.
+    pub fn layout_missing(&self) -> bool {
+        !self.layout && self.active().is_some_and(|c| layout::brought_by(&self.mods_dir().join(&c.folder)))
+    }
+
+    fn layout_card(&mut self, ui: &mut Ui) {
+        ui.add(egui::Label::new(RichText::new(layout::ABOUT).size(12.5).color(theme::dim())).wrap());
+        ui.horizontal(|ui| {
+            let (glyph, color, state) = if self.layout { (icon::GOOD, theme::GOOD, "Eingesetzt") } else { (icon::INFO, theme::dim(), "Nicht eingesetzt") };
+            ui.label(RichText::new(glyph).size(20.0).color(color));
+            ui.label(RichText::new(state).size(14.5).color(theme::STRONG));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if self.layout { with_icon(icon::TRASH, "Entfernen") } else { with_icon(icon::DOWNLOAD, "Einsetzen") };
+                if ui.add_enabled(!self.game_running, egui::Button::new(label)).on_disabled_hover_text("Erst das Spiel beenden.").clicked() {
+                    self.set_layout(!self.layout);
+                }
+            });
         });
     }
 
@@ -1234,6 +1360,7 @@ impl eframe::App for AdapterApp {
             if self.gui.is_some_and(|g| g != setup::Gui::Installed) {
                 self.gui = Some(setup::gui_state(Path::new(&self.game_dir)));
             }
+            self.layout = layout::active(Path::new(&self.game_dir));
         }
         if self.checked.0.elapsed() >= RECHECK {
             self.check_updates();
@@ -1270,7 +1397,7 @@ impl eframe::App for AdapterApp {
         let palette = page.as_ref().map_or_else(|| self.active_palette(), |s| self.palette_of(&s.id));
         theme::use_palette(ui.ctx(), palette);
         let rows = self.status_rows();
-        let season = season::of(self.day.unwrap_or_else(|| chrono::Local::now().date_naive()));
+        let season = self.seasonal.then(|| season::of(self.day.unwrap_or_else(|| chrono::Local::now().date_naive()))).flatten();
         ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
         ui.spacing_mut().button_padding = vec2(11.0, 6.0);
         // As tall as a button, so a row's labels sit on its middle from the start.
@@ -1278,7 +1405,7 @@ impl eframe::App for AdapterApp {
         let bar = |m: Margin| egui::Frame::new().fill(theme::chrome()).inner_margin(m);
         egui::Panel::left("rail")
             .frame(bar(Margin { left: 12, right: 12, top: 12, bottom: 12 }))
-            .exact_size(228.0)
+            .exact_size(if self.narrow { 68.0 } else { 228.0 })
             .resizable(false)
             .show_separator_line(false)
             .show(ui, |ui| self.rail(ui, frame));
@@ -1346,8 +1473,17 @@ impl eframe::App for AdapterApp {
                         egui::ScrollArea::vertical().id_salt("game_left").show(ui, |ui| {
                             card(ui, "Ordner und Config", |ui| self.paths(ui));
                             card(ui, "Speicher-Patch und AUBMP-GUI", |ui| self.game_checks(ui));
+                            if self.layout || self.layout_missing() {
+                                card(ui, "Elbstadt-GUI", |ui| self.layout_card(ui));
+                            }
                             card(ui, "Spieldateien", |ui| self.steam_check(ui));
                             card(ui, "Logs", |ui| self.logs(ui));
+                            card(ui, "Hub", |ui| {
+                                let hint = "Neben dem laufenden Spiel und auf langsamen Rechnern steht die Bewegung still.";
+                                if ui.checkbox(&mut self.seasonal, "Schnee, Feuerwerk und Ähnliches zur Jahreszeit").on_hover_text(hint).changed() {
+                                    write_setting(REG_SEASON, if self.seasonal { "1" } else { "0" });
+                                }
+                            });
                         });
                     });
                     ui.scope_builder(in_rect(right), |ui| {

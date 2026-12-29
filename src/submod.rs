@@ -14,20 +14,37 @@ pub struct Submod {
     pub channels: Vec<Channel>,
 }
 
-/// One entry of the news page; without a submod it is about the hub itself.
+/// The counted download of one update, None while a thread still counts.
+pub type SizeSlot = Arc<Mutex<Option<Result<u64, String>>>>;
+
+/// What an entry of the news page is about.
+enum Topic {
+    Submod(Rc<Submod>),
+    Hub,
+    Dispatch,
+}
+
 struct News {
-    submod: Option<Rc<Submod>>,
+    about: Topic,
     release: Release,
     mark: Option<Mark>,
 }
 
 impl News {
     fn source(&self) -> &str {
-        self.submod.as_ref().map_or("Hub", |s| &s.name)
+        match &self.about {
+            Topic::Submod(submod) => &submod.name,
+            Topic::Hub => "Hub",
+            Topic::Dispatch => mods::DISPATCH,
+        }
     }
 
+    /// The dispatch centre has no version numbers, its entries carry a title instead.
     fn key(&self) -> String {
-        format!("{} {}", self.source(), self.release.version)
+        match self.about {
+            Topic::Dispatch => self.release.version.clone(),
+            _ => format!("{} {}", self.source(), self.release.version),
+        }
     }
 }
 
@@ -121,11 +138,12 @@ impl AdapterApp {
         };
         self.catalog_state = Some(Ok(()));
         self.submods = submods(&catalog);
+        self.sizes.retain(|_, size| !matches!(*size.lock().unwrap(), Some(Err(_))));
         self.installed_checked = None;
         if !catalog.unknown_codes.is_empty() {
             self.codes.retain(|c| !catalog.unknown_codes.contains(c));
             write_setting(REG_MOD_CODES, &self.codes.join("\n"));
-            self.code_note = Some((false, format!("Der Code {} gehört zu keinem Kanal.", catalog.unknown_codes.join(", "))));
+            self.code_note = Some((false, format!("Den Code {} gibt es nicht.", catalog.unknown_codes.join(", "))));
         }
         if let Some(before) = self.before_code.take() {
             let opened: Vec<(String, String, String)> = self
@@ -142,7 +160,7 @@ impl AdapterApp {
                 let names: Vec<String> = opened.iter().map(|(_, channel, name)| format!("{name}, {}", mods::channel_label(channel))).collect();
                 self.code_note = Some((true, format!("Freigeschaltet: {}", names.join("; "))));
             } else if self.code_note.is_none() {
-                self.code_note = Some((true, "Den Kanal zu diesem Code hattest du schon.".into()));
+                self.code_note = Some((true, "Dieser Code war schon freigeschaltet.".into()));
             }
         }
         match mods::current_verdict(catalog.login, catalog.sent_with.as_deref(), self.login.as_deref()) {
@@ -179,9 +197,11 @@ impl AdapterApp {
         let finished = self.job.as_ref().and_then(|(id, j)| Some((id.clone(), j.lock().unwrap().result.clone()?)));
         if let Some((id, result)) = finished {
             self.job = None;
+            // Also after a failed one, part of the files is there by then.
+            self.sizes.clear();
             match &result {
                 Ok(text) => self.note(Level::Good, text),
-                Err(e) => self.note(Level::Bad, &format!("Submod: {e}")),
+                Err(e) => self.note(Level::Bad, &format!("Installation: {e}")),
             }
             self.job_result = Some((id, result));
             self.installed_checked = None;
@@ -205,6 +225,14 @@ impl AdapterApp {
             self.auto_setup();
             self.load_configs();
             self.images.retry_missing();
+            if std::mem::take(&mut self.layout_due) && self.job_result.as_ref().is_some_and(|(_, r)| r.is_ok()) {
+                let mods_dir = self.mods_dir();
+                if self.configs.iter().any(|c| SUBMOD_IDS.contains(&c.mod_id.as_str()) && layout::brought_by(&mods_dir.join(&c.folder))) {
+                    self.set_layout(true);
+                } else {
+                    self.note(Level::Info, "Diese Version von Elbstadt bringt noch keine eigene GUI mit");
+                }
+            }
         }
         if self.installed_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             let mods_dir = self.mods_dir();
@@ -262,11 +290,11 @@ impl AdapterApp {
 
     /// While the list is empty: what the server said, instead of a page.
     pub fn no_submods(&mut self, ui: &mut Ui) {
-        card(ui, "Submods", |ui| {
+        card(ui, "Modifikationen", |ui| {
             let text = match &self.catalog_state {
                 None => "Die Liste wird geladen.".to_string(),
                 Some(Err(e)) => format!("Server nicht erreichbar: {e}"),
-                Some(Ok(())) => "Auf dem Server liegt noch kein Submod.".into(),
+                Some(Ok(())) => "Auf dem Server liegt noch keine Mod.".into(),
             };
             ui.add(egui::Label::new(RichText::new(text).color(theme::dim())).wrap());
             let busy = self.catalog_busy.load(Ordering::SeqCst);
@@ -322,7 +350,7 @@ impl AdapterApp {
             (.., Some(text)) if update => Some((icon::WARN, theme::WARN_TEXT, text.clone())),
             _ => None,
         };
-        let extra = if note.is_some() || running.is_some() { 40.0 } else { 0.0 };
+        let extra = if note.is_some() || running.is_some() { 44.0 } else { 0.0 };
         let picture = Some(&submod.about.banner).filter(|b| !b.is_empty()).and_then(|b| self.images.get(b).ready());
         let height = if picture.is_some() { 296.0 } else { 236.0 } + extra;
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
@@ -339,14 +367,13 @@ impl AdapterApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(Layout::bottom_up(Align::Min)), |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
             if let Some(j) = &running {
-                let share = if j.total > 0 { j.done as f32 / j.total as f32 } else { 0.0 };
-                let detail = match j.phase.as_str() {
-                    _ if j.total == 0 => j.phase.clone(),
-                    "Dateien prüfen" => format!("{}: {} von {}", j.phase, j.done, j.total),
-                    _ => format!("{}: {:.0} von {:.0} MB", j.phase, j.done as f64 / 1048576.0, j.total as f64 / 1048576.0),
+                let numbers = match j.phase.as_str() {
+                    _ if j.total == 0 => String::new(),
+                    mods::CHECKING => format!("{} von {}", j.done, j.total),
+                    _ => mods::size_progress(j.done, j.total),
                 };
-                ui.add(theme::progress(share, detail).desired_height(22.0).desired_width(inner.width().min(560.0)));
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
+                let share = (j.total > 0).then(|| j.done as f32 / j.total as f32);
+                theme::progress(ui, inner.width().min(560.0), share, &j.phase, &numbers);
             } else if let Some((glyph, color, text)) = &note {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(*glyph).size(15.0).color(*color));
@@ -357,8 +384,9 @@ impl AdapterApp {
             let row = |height: f32| vec2(inner.width(), height);
             let line = Layout::left_to_right(Align::Center);
             ui.allocate_ui_with_layout(row(42.0), line, |ui| self.actions(ui, submod, channel, installed.is_some(), update, lock.clone()));
+            let size = if update { self.download_size(channel, installed.as_ref()) } else { None };
             ui.allocate_ui_with_layout(row(36.0), line, |ui| {
-                self.version_line(ui, channel, installed.as_ref());
+                self.version_line(ui, channel, installed.as_ref(), size);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.channel_switch(ui, submod, channel));
             });
             let room = ui.available_rect_before_wrap();
@@ -387,13 +415,42 @@ impl AdapterApp {
         ["e4mod.dds", "e4mod.jpg"].iter().find_map(|f| self.images.get(&dir.join(f).display().to_string()).ready())
     }
 
-    fn version_line(&self, ui: &mut Ui, channel: &Channel, installed: Option<&mods::Installed>) {
-        let size = format!("{:.0} MB", channel.download_bytes as f64 / 1048576.0);
+    /// What the update loads on this computer, counted in the background; None until then.
+    fn download_size(&mut self, channel: &Channel, installed: Option<&mods::Installed>) -> Option<u64> {
+        let version = installed.map(|i| i.version.clone()).unwrap_or_default();
+        let key = [self.game_dir.clone(), channel.mod_id.clone(), channel.version.clone(), version];
+        if let Some(slot) = self.sizes.get(&key) {
+            return slot.lock().unwrap().as_ref()?.as_ref().ok().copied();
+        }
+        // Files not hashed yet are read in full, not while the game needs the disk.
+        if self.game_running || self.job.is_some() || !matches!(self.game_dir_state, Pick::Ok) {
+            return None;
+        }
+        let slot = SizeSlot::default();
+        self.sizes.insert(key, slot.clone());
+        let (codes, channel, mods_dir, login) = (self.codes.clone(), channel.clone(), self.mods_dir(), self.login.clone());
+        std::thread::spawn(move || {
+            let cache = adapter::beside_exe("hashcache.json");
+            let size = mods::count_download(&mods::server(), &codes, &channel, &mods_dir, cache, login.as_deref());
+            if let Err(e) = &size {
+                adapter::log_error(&format!("Downloadgröße von {} {}: {e}", channel.mod_id, channel.version));
+            }
+            *slot.lock().unwrap() = Some(size);
+        });
+        None
+    }
+
+    fn version_line(&self, ui: &mut Ui, channel: &Channel, installed: Option<&mods::Installed>, size: Option<u64>) {
+        let size = match size {
+            Some(0) => "nichts herunterzuladen".into(),
+            Some(bytes) => format!("{} Download", mods::size_text(bytes)),
+            None => format!("etwa {} Download", mods::size_text(channel.download_bytes)),
+        };
         let (version, state, color, more) = match installed {
             None => (&channel.version, "Nicht installiert".to_string(), theme::TEXT, size),
             Some(i) if i.version != channel.version => {
                 let behind = channel.behind(&i.version).filter(|n| *n > 1).map(|n| format!("{n} Versionen zurück, "));
-                (&i.version, offer(channel, i), theme::WARN_TEXT, format!("{}höchstens {size}", behind.unwrap_or_default()))
+                (&i.version, offer(channel, i), theme::WARN_TEXT, format!("{}{size}", behind.unwrap_or_default()))
             }
             Some(i) => (&i.version, "Aktuell".into(), theme::GOOD_TEXT, String::new()),
         };
@@ -441,7 +498,14 @@ impl AdapterApp {
             let hover = lock.clone().unwrap_or_else(|| "Es läuft schon eine Installation.".into());
             let button = big(label, theme::ON_PRIMARY, Color32::WHITE);
             if ui.add_enabled(lock.is_none() && idle, button).on_disabled_hover_text(hover).clicked() {
+                self.layout_due = !installed && self.layout_wanted && SUBMOD_IDS.contains(&submod.id.as_str());
                 self.start_job(submod, channel, true);
+            }
+            if !installed && !self.layout && SUBMOD_IDS.contains(&submod.id.as_str()) {
+                let hint = format!("{} Entfernen kannst du sie auf der Seite Spiel.", crate::layout::ABOUT);
+                if ui.checkbox(&mut self.layout_wanted, "Mit Elbstadt-GUI").on_hover_text(hint).changed() {
+                    self.want_layout(self.layout_wanted);
+                }
             }
         }
         let dir = mods::current_folder(&self.mods_dir(), &channel.folder);
@@ -479,7 +543,7 @@ impl AdapterApp {
             }
         }
         let busy = self.catalog_busy.load(Ordering::SeqCst) || self.update_busy.load(Ordering::SeqCst);
-        let hover = format!("Nach Updates für Submods und Hub suchen. Zuletzt um {}.", self.checked.1);
+        let hover = format!("Nach Updates für Mod und Hub suchen. Zuletzt um {}.", self.checked.1);
         if ui.add_enabled(!busy, quiet(icon::REFRESH.into())).on_hover_text(&hover).on_disabled_hover_text("Suche läuft").clicked() {
             self.check_updates();
         }
@@ -491,7 +555,7 @@ impl AdapterApp {
             ui.label(RichText::new(&about.tagline).size(19.0).family(theme::semibold()).color(theme::STRONG));
         }
         if about.text.is_empty() {
-            ui.label(RichText::new("Zu diesem Submod gibt es noch keine Beschreibung.").color(theme::dim()));
+            ui.label(RichText::new("Zu dieser Mod gibt es noch keine Beschreibung.").color(theme::dim()));
         } else {
             ui.add(egui::Label::new(RichText::new(&about.text).size(14.0).line_height(Some(21.0))).wrap());
         }
@@ -578,7 +642,7 @@ impl AdapterApp {
 
     /// Testers get a code for a private channel; it stays in the registry.
     pub fn access(&mut self, ui: &mut Ui) {
-        ui.add(egui::Label::new("Ein Code schaltet einen privaten Kanal frei. Neue Submods stehen danach links in der Liste.").wrap());
+        ui.add(egui::Label::new("Mit einem Zugangscode installierst du Versionen, die noch nicht für alle sichtbar sind.").wrap());
         let mut submit = false;
         ui.horizontal(|ui| {
             let field = egui::TextEdit::singleline(&mut self.code_input)
@@ -621,10 +685,10 @@ impl AdapterApp {
     }
 
     pub fn discord_login(&mut self, ui: &mut Ui) {
-        ui.add(egui::Label::new("Mit der passenden Rolle auf dem Discord-Server siehst du private Kanäle ohne Code.").wrap());
+        ui.add(egui::Label::new("Wer auf dem Discord-Server eine Testerrolle hat, meldet sich hier an und braucht keinen Code.").wrap());
         if let Some((cancel, _)) = &self.login_job {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new());
+                theme::spinner(ui, 18.0);
                 ui.label(RichText::new("Warte auf die Anmeldung im Browser").color(theme::dim()));
                 if ui.button("Abbrechen").clicked() {
                     cancel.store(true, Ordering::SeqCst);
@@ -661,7 +725,7 @@ impl AdapterApp {
                 self.login_job = Some((cancel, slot));
                 self.login_note = None;
             }
-            if ui.checkbox(&mut self.join_guild, "Dabei dem AUBLst-Discord beitreten").changed() {
+            if ui.checkbox(&mut self.join_guild, "Dabei dem Discord-Server beitreten").changed() {
                 write_setting(REG_DISCORD_JOIN, if self.join_guild { "1" } else { "0" });
             }
             if let Some(note) = &self.login_note {
@@ -670,17 +734,19 @@ impl AdapterApp {
         }
     }
 
-    /// Releases of every submod and the hub in one list, newest first. A version without
+    /// Releases of every submod, the hub and the dispatch centre in one list, newest first. A version without
     /// notes is no news.
     fn news(&self) -> Vec<News> {
         let mut list: Vec<News> = Vec::new();
         for submod in &self.submods {
             let history = submod.channel(&self.picks).map(|c| c.history.as_slice()).unwrap_or_default();
             let installed = self.installed(submod).map(|i| i.version.as_str());
-            list.extend(history.iter().map(|r| News { submod: Some(submod.clone()), release: r.clone(), mark: mark(&r.version, installed) }));
+            list.extend(history.iter().map(|r| News { about: Topic::Submod(submod.clone()), release: r.clone(), mark: mark(&r.version, installed) }));
         }
         let hub = self.hub_news.lock().unwrap();
-        list.extend(hub.iter().map(|r| News { submod: None, release: r.clone(), mark: mark(&r.version, Some(env!("CARGO_PKG_VERSION"))) }));
+        list.extend(hub.iter().map(|r| News { about: Topic::Hub, release: r.clone(), mark: mark(&r.version, Some(env!("CARGO_PKG_VERSION"))) }));
+        let dispatch = self.dispatch_news.lock().unwrap();
+        list.extend(dispatch.iter().map(|r| News { about: Topic::Dispatch, release: r.clone(), mark: None }));
         list.retain(|n| !n.release.notes.trim().is_empty());
         // GitHub and the mod server both write ISO dates, so the text sorts by time.
         list.sort_by(|a, b| b.release.published_at.cmp(&a.release.published_at));
@@ -761,9 +827,14 @@ impl AdapterApp {
     }
 
     fn news_icon(&mut self, ui: &Ui, rect: egui::Rect, news: &News) {
-        let picture = match &news.submod {
-            Some(submod) => self.submod_icon(submod),
-            None => self.images.get("builtin:hub").ready(),
+        let picture = match &news.about {
+            Topic::Submod(submod) => self.submod_icon(submod),
+            Topic::Hub => self.images.get("builtin:hub").ready(),
+            Topic::Dispatch => {
+                ui.painter().rect_filled(rect, rect.width() * 0.19, theme::PRIMARY);
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon::HEADSET, egui::FontId::proportional(rect.width() * 0.58), theme::ON_PRIMARY);
+                return;
+            }
         };
         tile(ui, rect, picture.as_ref(), news.source());
     }
@@ -791,7 +862,7 @@ impl AdapterApp {
         let left = rect.left_center() + vec2(62.0, 0.0);
         let title = egui::Rect::from_min_max(egui::pos2(left.x, rect.top()), rect.max);
         ui.scope_builder(egui::UiBuilder::new().max_rect(title).layout(Layout::right_to_left(Align::Center)), |ui| {
-            if let Some(submod) = &news.submod
+            if let Topic::Submod(submod) = &news.about
                 && ui.button(format!("{} öffnen", submod.name)).clicked()
             {
                 self.tab = Tab::Submod(submod.id.clone());
@@ -910,7 +981,8 @@ fn note_picture(ui: &mut Ui, images: &mut Images, alt: &str, url: &str) {
         Picture::Loading => {
             let (rect, _) = ui.allocate_exact_size(vec2(width, 120.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 6, theme::boxed());
-            ui.put(egui::Rect::from_center_size(rect.center(), Vec2::splat(22.0)), egui::Spinner::new());
+            let middle = egui::Rect::from_center_size(rect.center(), Vec2::splat(22.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(middle), |ui| theme::spinner(ui, 22.0));
         }
         Picture::Missing => {
             let text = if alt.is_empty() { "Bild nicht geladen".to_string() } else { format!("Bild nicht geladen: {alt}") };

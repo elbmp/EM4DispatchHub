@@ -167,10 +167,32 @@ impl AdapterApp {
             if discord.on_hover_text(DISCORD).clicked() && !shell_open(DISCORD) {
                 self.fail("Der Browser lässt sich nicht öffnen".into());
             }
+            if self.layout_wanted && self.layout_missing() {
+                self.layout_hint(ui);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.start_button(ui);
                 ui.add_space(4.0);
                 self.switch(ui);
+            });
+        });
+    }
+
+    fn layout_hint(&mut self, ui: &mut Ui) {
+        let label = RichText::new(with_icon(icon::DOWNLOAD, "Elbstadt-GUI")).color(theme::WARN_TEXT);
+        let button = ui.add(egui::Button::new(label).min_size(vec2(0.0, 32.0))).on_hover_text("Empfohlen für Elbstadt, noch nicht eingesetzt");
+        egui::Popup::menu(&button).align(egui::RectAlign::TOP_START).gap(8.0).show(|ui| {
+            ui.set_width(290.0);
+            ui.add(egui::Label::new(crate::layout::ABOUT).wrap());
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.game_running, egui::Button::new("Einsetzen").min_size(vec2(0.0, 32.0))).on_disabled_hover_text("Erst das Spiel beenden.").clicked() {
+                    self.set_layout(true);
+                    ui.close();
+                }
+                if ui.add(egui::Button::new("Nicht mehr anzeigen").min_size(vec2(0.0, 32.0))).on_hover_text("Einsetzen kannst du sie weiterhin auf der Seite Spiel.").clicked() {
+                    self.want_layout(false);
+                    ui.close();
+                }
             });
         });
     }
@@ -181,7 +203,7 @@ impl AdapterApp {
         } else if self.game_running {
             Some("Das Spiel läuft schon")
         } else if self.job.is_some() {
-            Some("Der Submod wird gerade installiert")
+            Some("Die Mod wird gerade installiert")
         } else {
             None
         }

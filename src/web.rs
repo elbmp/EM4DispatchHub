@@ -291,11 +291,10 @@ impl WebApp {
             });
         });
         if self.loading.get() {
-            let at = (ui.input(|i| i.time) as f32 * 0.8).fract() * 1.3 - 0.3;
+            let at = season::motion(ui.ctx(), 0.033).map_or(0.35, |time| (time * 0.8).fract() as f32 * 1.3 - 0.3);
             let (from, to) = (at.max(0.0), (at + 0.3).min(1.0));
             let strip = egui::Rect::from_x_y_ranges(bar.left() + bar.width() * from..=bar.left() + bar.width() * to, bar.bottom() - 2.0..=bar.bottom());
             ui.painter().rect_filled(strip, 0, theme::bright());
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
     }
 
