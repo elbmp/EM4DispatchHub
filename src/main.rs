@@ -67,8 +67,7 @@ const NAV_HEIGHT: f32 = 44.0;
 const TITLE_HEIGHT: f32 = 48.0;
 const LOGO: &[u8] = include_bytes!("../assets/logo.png");
 const EM4P: &str = "https://github.com/annabelsandford/em4_mem_patch";
-// Swap in a new invite here when this one expires.
-const DISCORD: &str = "https://discord.gg/GwDf2mdtpY";
+const DISCORD: &str = "https://discord.gg/elbmp";
 // From steamapps\appmanifest_757210.acf and the game's steam_appid.txt.
 const STEAM_VALIDATE: &str = "steam://validate/757210";
 /// Where the hub keeps logfile.txt of the last crash: the next game start overwrites the original.
@@ -939,8 +938,8 @@ impl AdapterApp {
                 ui.end_row();
                 ui.label("");
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut s.fullscreen, "Vollbild");
-                    ui.checkbox(&mut s.shadows, "Schatten");
+                    ui.checkbox(&mut s.fullscreen, "Vollbild").on_hover_cursor(egui::CursorIcon::PointingHand);
+                    ui.checkbox(&mut s.shadows, "Schatten").on_hover_cursor(egui::CursorIcon::PointingHand);
                 });
                 ui.end_row();
                 for ((_, label, max), v) in gamecfg::DETAILS.iter().zip(&mut s.details) {
@@ -1313,7 +1312,7 @@ fn resolution_combo(ui: &mut Ui, s: &mut Settings) {
                 (s.xres, s.yres) = (w, h);
             }
         }
-    });
+    }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
 }
 
 /// Opens a URL in the browser or a folder in Explorer. explorer.exe itself drops URLs
@@ -1462,7 +1461,7 @@ impl eframe::App for AdapterApp {
                             card(ui, "Logs", |ui| self.logs(ui));
                             card(ui, "Hub", |ui| {
                                 let hint = "Neben dem laufenden Spiel und auf langsamen Rechnern steht die Bewegung still.";
-                                if ui.checkbox(&mut self.seasonal, "Schnee, Feuerwerk und Ähnliches zur Jahreszeit").on_hover_text(hint).changed() {
+                                if ui.checkbox(&mut self.seasonal, "Schnee, Feuerwerk und Ähnliches zur Jahreszeit").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).changed() {
                                     write_setting(REG_SEASON, if self.seasonal { "1" } else { "0" });
                                 }
                             });
@@ -1524,6 +1523,25 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_hand_shows_over_buttons_only() {
+        let over = |add: &dyn Fn(&mut egui::Ui) -> egui::Response| {
+            let ctx = egui::Context::default();
+            crate::window::style(&ctx);
+            let (mut events, mut cursor) = (vec![], egui::CursorIcon::Default);
+            for _ in 0..3 {
+                let input = egui::RawInput { events: std::mem::take(&mut events), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| events = vec![egui::Event::PointerMoved(add(ui).rect.center())]);
+                out.textures_delta.clear();
+                cursor = out.platform_output.cursor_icon;
+            }
+            cursor
+        };
+        assert_eq!(over(&|ui| ui.button("Spielen").on_hover_text("Startet das Spiel")), egui::CursorIcon::PointingHand);
+        assert_ne!(over(&|ui| ui.add_enabled(false, egui::Button::new("Spielen"))), egui::CursorIcon::PointingHand);
+        assert_ne!(over(&|ui| ui.label("Text")), egui::CursorIcon::PointingHand);
+    }
+
     use super::*;
 
     #[test]

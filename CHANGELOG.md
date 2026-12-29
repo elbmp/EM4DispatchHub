@@ -2,6 +2,11 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.3
+
+### Verbessert
+- Über Knöpfen, Auswahllisten und Kästchen zum Ankreuzen wird der Mauszeiger zur Hand.
+
 ## 2.16.2
 
 ### Neu

@@ -503,7 +503,7 @@ impl AdapterApp {
             }
             if !installed && !self.layout && SUBMOD_IDS.contains(&submod.id.as_str()) {
                 let hint = format!("{} Deinstallieren kannst du sie auf der Seite Spiel.", crate::layout::ABOUT);
-                if ui.checkbox(&mut self.layout_wanted, "Mit Elbstadt-GUI").on_hover_text(hint).changed() {
+                if ui.checkbox(&mut self.layout_wanted, "Mit Elbstadt-GUI").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).changed() {
                     self.want_layout(self.layout_wanted);
                 }
             }
@@ -725,7 +725,7 @@ impl AdapterApp {
                 self.login_job = Some((cancel, slot));
                 self.login_note = None;
             }
-            if ui.checkbox(&mut self.join_guild, "Dabei dem Discord-Server beitreten").changed() {
+            if ui.checkbox(&mut self.join_guild, "Dabei dem Discord-Server beitreten").on_hover_cursor(egui::CursorIcon::PointingHand).changed() {
                 write_setting(REG_DISCORD_JOIN, if self.join_guild { "1" } else { "0" });
             }
             if let Some(note) = &self.login_note {
