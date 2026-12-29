@@ -1312,7 +1312,7 @@ fn resolution_combo(ui: &mut Ui, s: &mut Settings) {
                 (s.xres, s.yres) = (w, h);
             }
         }
-    });
+    }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
 }
 
 /// Opens a URL in the browser or a folder in Explorer. explorer.exe itself drops URLs
@@ -1523,6 +1523,25 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_hand_shows_over_buttons_only() {
+        let over = |add: &dyn Fn(&mut egui::Ui) -> egui::Response| {
+            let ctx = egui::Context::default();
+            crate::window::style(&ctx);
+            let (mut events, mut cursor) = (vec![], egui::CursorIcon::Default);
+            for _ in 0..3 {
+                let input = egui::RawInput { events: std::mem::take(&mut events), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| events = vec![egui::Event::PointerMoved(add(ui).rect.center())]);
+                out.textures_delta.clear();
+                cursor = out.platform_output.cursor_icon;
+            }
+            cursor
+        };
+        assert_eq!(over(&|ui| ui.button("Spielen").on_hover_text("Startet das Spiel")), egui::CursorIcon::PointingHand);
+        assert_ne!(over(&|ui| ui.add_enabled(false, egui::Button::new("Spielen"))), egui::CursorIcon::PointingHand);
+        assert_ne!(over(&|ui| ui.label("Text")), egui::CursorIcon::PointingHand);
+    }
+
     use super::*;
 
     #[test]

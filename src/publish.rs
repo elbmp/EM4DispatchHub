@@ -851,7 +851,7 @@ impl Page {
                 for f in all {
                     ui.selectable_value(value, f.clone(), f);
                 }
-            });
+            }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
         };
         folders(ui, "folder", ui.available_width(), &mut self.folder, &self.folders);
         small(ui, &format!("Bei Spielern Mods\\{}, braucht {} {}", self.target.trim(), self.base_folder, self.base_label.trim()));
@@ -870,7 +870,7 @@ impl Page {
                 folders(ui, "base", width, &mut self.base_folder, &self.folders);
                 ui.end_row();
             });
-        });
+        }).header_response.on_hover_cursor(egui::CursorIcon::PointingHand);
         if self.mod_id != mod_id {
             self.suggest();
         }

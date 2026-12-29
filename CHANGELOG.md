@@ -5,7 +5,7 @@ Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der
 ## 2.16.3
 
 ### Verbessert
-- Über Knöpfen und Kästchen zum Ankreuzen wird der Mauszeiger zur Hand.
+- Über Knöpfen, Auswahllisten und Kästchen zum Ankreuzen wird der Mauszeiger zur Hand.
 
 ## 2.16.2
 
