@@ -226,8 +226,7 @@ impl AdapterApp {
             self.load_configs();
             self.images.retry_missing();
             if std::mem::take(&mut self.layout_due) && self.job_result.as_ref().is_some_and(|(_, r)| r.is_ok()) {
-                let mods_dir = self.mods_dir();
-                if self.configs.iter().any(|c| SUBMOD_IDS.contains(&c.mod_id.as_str()) && layout::brought_by(&mods_dir.join(&c.folder))) {
+                if self.layout_at_hand() {
                     self.set_layout(true);
                 } else {
                     self.note(Level::Info, "Diese Version von Elbstadt bringt noch keine eigene GUI mit");
@@ -502,7 +501,7 @@ impl AdapterApp {
                 self.start_job(submod, channel, true);
             }
             if !installed && !self.layout && SUBMOD_IDS.contains(&submod.id.as_str()) {
-                let hint = format!("{} Entfernen kannst du sie auf der Seite Spiel.", crate::layout::ABOUT);
+                let hint = format!("{} Deinstallieren kannst du sie auf der Seite Spiel.", crate::layout::ABOUT);
                 if ui.checkbox(&mut self.layout_wanted, "Mit Elbstadt-GUI").on_hover_text(hint).changed() {
                     self.want_layout(self.layout_wanted);
                 }

@@ -69,9 +69,6 @@ const LOGO: &[u8] = include_bytes!("../assets/logo.png");
 const EM4P: &str = "https://github.com/annabelsandford/em4_mem_patch";
 // Swap in a new invite here when this one expires.
 const DISCORD: &str = "https://discord.gg/GwDf2mdtpY";
-/// AUBMP ships its interface installer and deinstaller here.
-const GUI_FOLDER: &str = r"Mods\AUBMP\2_GUI";
-const GUI_INSTALLER: &str = "gui_installer_11.exe";
 // From steamapps\appmanifest_757210.acf and the game's steam_appid.txt.
 const STEAM_VALIDATE: &str = "steam://validate/757210";
 /// Where the hub keeps logfile.txt of the last crash: the next game start overwrites the original.
@@ -1036,29 +1033,21 @@ impl AdapterApp {
         }
     }
 
-    /// Only tells: patching would mean shipping a modified game exe, and the GUI installer is
-    /// AUBMP's, the player runs it. A warning's title opens where the fix is.
-    fn game_checks(&self, ui: &mut Ui) {
+    /// The patch only gets told: applying it would mean shipping a modified game exe.
+    fn game_checks(&mut self, ui: &mut Ui) {
         self.check_marks(ui);
-        let game = Path::new(&self.game_dir);
-        let installer = game.join(GUI_FOLDER).join(GUI_INSTALLER);
         let lock = if self.game_running {
             Some("Erst das Spiel beenden.")
-        } else if !installer.is_file() {
-            Some(r"Der Installer fehlt. Er gehört in den Ordner Mods\AUBMP\2_GUI.")
+        } else if !self.layout && !self.layout_at_hand() {
+            Some("Keine installierte Version von Elbstadt bringt die GUI mit.")
         } else {
             None
         };
-        let button = ui.add_enabled(lock.is_none(), egui::Button::new(with_icon(icon::MONITOR, "Auenburg-GUI installieren")));
-        if button.on_hover_text(installer.display().to_string()).on_disabled_hover_text(lock.unwrap_or_default()).clicked() {
-            // It takes no folder on the command line.
-            ui.ctx().copy_text(game.join("Data").display().to_string());
-            if !shell_open(&installer.display().to_string()) {
-                self.fail("Der GUI-Installer wurde nicht gestartet".into());
-            }
+        let label = if self.layout { with_icon(icon::TRASH, "Elbstadt-GUI deinstallieren") } else { with_icon(icon::DOWNLOAD, "Elbstadt-GUI installieren") };
+        if ui.add_enabled(lock.is_none(), egui::Button::new(label)).on_disabled_hover_text(lock.unwrap_or_default()).clicked() {
+            self.set_layout(!self.layout);
         }
-        let text = "Der Installer fragt nach dem Ordner Data. Der Hub hat den Pfad dann schon kopiert, füg ihn mit Strg+V ein.";
-        ui.add(egui::Label::new(RichText::new(text).size(12.5).color(theme::dim())).wrap());
+        ui.add(egui::Label::new(RichText::new(layout::ABOUT).size(12.5).color(theme::dim())).wrap());
     }
 
     fn check_marks(&self, ui: &mut Ui) {
@@ -1072,28 +1061,26 @@ impl AdapterApp {
             }
             Some(_) => (theme::WARN, "4-GB-Patch fehlt", "Das Spiel kann höchstens 2 GB Arbeitsspeicher nutzen."),
         };
-        let gui = match self.gui {
-            None => no_exe,
-            Some(Gui::Installed) => (theme::GOOD, "GUI installiert", "Das Spiel zeigt die Oberfläche von Auenburg."),
-            Some(Gui::Missing) => {
-                (theme::WARN, "GUI fehlt", "Das Spiel zeigt die Original-Oberfläche.")
-            }
-            Some(Gui::Partial) => {
-                (theme::WARN, "GUI unvollständig", "Einige Dateien weichen vom Installer ab. Führ ihn noch einmal aus.")
-            }
+        let gui = match (self.gui, self.layout) {
+            (None, _) => no_exe,
+            (_, true) => (theme::GOOD, "GUI installiert", "Das ist die Elbstadt-GUI."),
+            (Some(Gui::Missing), false) => (theme::BAD, "Keine GUI installiert", "Das Spiel zeigt seine eigene Oberfläche."),
+            (Some(_), false) => (theme::WARN, "Veraltete GUI installiert", "Das Spiel zeigt die Oberfläche von Auenburg."),
         };
-        let folder = Path::new(&self.game_dir).join(GUI_FOLDER).display().to_string();
-        let items = [(icon::MEMORY, patch, EM4P.to_string(), "Patch im Browser öffnen"), (icon::MONITOR, gui, folder, "Ordner mit dem Installer öffnen")];
+        let items = [(icon::MEMORY, patch, Some(EM4P)), (icon::MONITOR, gui, None)];
         ui.columns(2, |cols| {
-            for (ui, (glyph, (color, title, detail), target, action)) in cols.iter_mut().zip(items) {
+            for (ui, (glyph, (color, title, detail), fix)) in cols.iter_mut().zip(items) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(glyph).size(20.0).color(color));
-                    let warn = color == theme::WARN;
+                    let fix = fix.filter(|_| color == theme::WARN);
                     let label = ui.add(egui::Label::new(RichText::new(title).size(14.5).color(theme::STRONG)).sense(egui::Sense::click()).selectable(false));
-                    let hover = if warn { format!("{detail}\nKlick: {action}") } else { detail.to_string() };
+                    let hover = if fix.is_some() { format!("{detail}\nKlick: Patch im Browser öffnen") } else { detail.to_string() };
                     let label = label.on_hover_text(hover);
-                    if warn && label.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !shell_open(&target) {
-                        self.fail(format!("{target} lässt sich nicht öffnen"));
+                    if let Some(fix) = fix
+                        && label.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                        && !shell_open(fix)
+                    {
+                        self.fail(format!("{fix} lässt sich nicht öffnen"));
                     }
                 });
             }
@@ -1107,7 +1094,7 @@ impl AdapterApp {
         match result {
             Ok(()) => {
                 self.want_layout(on);
-                self.note(Level::Good, if on { "Elbstadt-GUI eingesetzt" } else { "Elbstadt-GUI entfernt, die vorige Datei ist zurück" });
+                self.note(Level::Good, if on { "Elbstadt-GUI installiert" } else { "Elbstadt-GUI deinstalliert, die vorige Datei ist zurück" });
             }
             Err(e) => self.fail(format!("Elbstadt-GUI: {e}")),
         }
@@ -1123,19 +1110,10 @@ impl AdapterApp {
         !self.layout && self.active().is_some_and(|c| layout::brought_by(&self.mods_dir().join(&c.folder)))
     }
 
-    fn layout_card(&mut self, ui: &mut Ui) {
-        ui.add(egui::Label::new(RichText::new(layout::ABOUT).size(12.5).color(theme::dim())).wrap());
-        ui.horizontal(|ui| {
-            let (glyph, color, state) = if self.layout { (icon::GOOD, theme::GOOD, "Eingesetzt") } else { (icon::INFO, theme::dim(), "Nicht eingesetzt") };
-            ui.label(RichText::new(glyph).size(20.0).color(color));
-            ui.label(RichText::new(state).size(14.5).color(theme::STRONG));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = if self.layout { with_icon(icon::TRASH, "Entfernen") } else { with_icon(icon::DOWNLOAD, "Einsetzen") };
-                if ui.add_enabled(!self.game_running, egui::Button::new(label)).on_disabled_hover_text("Erst das Spiel beenden.").clicked() {
-                    self.set_layout(!self.layout);
-                }
-            });
-        });
+    /// Whether any installed Elbstadt brings the layout, a working copy counts too.
+    fn layout_at_hand(&self) -> bool {
+        let mods = self.mods_dir();
+        self.configs.iter().any(|c| SUBMOD_IDS.contains(&c.mod_id.as_str()) && layout::brought_by(&mods.join(&c.folder)))
     }
 
     /// A folder or config box: name large, full path below. Yellow while nothing is
@@ -1356,8 +1334,8 @@ impl eframe::App for AdapterApp {
                 self.load_game();
                 self.keep_crash_log();
             }
-            // Catches the installer run while the hub is open.
-            if self.gui.is_some_and(|g| g != setup::Gui::Installed) {
+            // Catches AUBMP's installer run while the hub is open.
+            if self.gui.is_some() {
                 self.gui = Some(setup::gui_state(Path::new(&self.game_dir)));
             }
             self.layout = layout::active(Path::new(&self.game_dir));
@@ -1472,10 +1450,7 @@ impl eframe::App for AdapterApp {
                     ui.scope_builder(in_rect(left), |ui| {
                         egui::ScrollArea::vertical().id_salt("game_left").show(ui, |ui| {
                             card(ui, "Ordner und Config", |ui| self.paths(ui));
-                            card(ui, "Speicher-Patch und AUBMP-GUI", |ui| self.game_checks(ui));
-                            if self.layout || self.layout_missing() {
-                                card(ui, "Elbstadt-GUI", |ui| self.layout_card(ui));
-                            }
+                            card(ui, "Speicher-Patch und GUI", |ui| self.game_checks(ui));
                             card(ui, "Spieldateien", |ui| self.steam_check(ui));
                             card(ui, "Logs", |ui| self.logs(ui));
                             card(ui, "Hub", |ui| {

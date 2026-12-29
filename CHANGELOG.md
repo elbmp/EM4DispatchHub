@@ -2,6 +2,13 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.1
+
+### Verbessert
+- Auf der Seite Spiel ist die Anzeige der GUI nur noch bei der Elbstadt-GUI grün. Liegt stattdessen die von Auenburg im Spiel, steht dort gelb "Veraltete GUI installiert". Rot heißt "Keine GUI installiert".
+- Ein Knopf installiert und deinstalliert die Elbstadt-GUI, sobald eine installierte Version von Elbstadt sie mitbringt. Der Knopf für den GUI-Installer von AUBMP entfällt.
+- In den Eigenschaften der Datei EM4DispatchHub.exe stehen jetzt der richtige Name und der Herausgeber.
+
 ## 2.16.0
 
 ### Neu
