@@ -145,6 +145,7 @@ pub mod icon {
     pub const RESTORE: &str = "\u{E1CC}";
     pub const UPLOAD: &str = "\u{E4C0}";
     pub const BACK: &str = "\u{E058}";
+    pub const SIDEBAR: &str = "\u{EC24}";
     pub const WINDOW: &str = "\u{E5DA}";
     pub const MONITOR: &str = "\u{E32E}";
     pub const SPEAKER: &str = "\u{E44A}";

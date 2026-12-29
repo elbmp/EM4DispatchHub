@@ -59,6 +59,7 @@ const REG_NEWS_SEEN: &str = "NewsSeen";
 const REG_PROFILES: &str = "WindowProfiles";
 const REG_DISCORD_JOIN: &str = "DiscordJoin";
 const REG_LAYOUT: &str = "ElbstadtGui";
+const REG_NARROW: &str = "NarrowRail";
 const DEFAULT_GAME_DIR: &str = r"C:\Program Files\sixteentons entertainment\Emergency4";
 const DEFAULT_SYNC_FILE: &str = "input.txt";
 const BAR_BUTTON: f32 = 46.0;
@@ -246,6 +247,8 @@ struct AdapterApp {
     /// Elbstadt's own interface: in the game's `Data` or not, and whether the player wants it there.
     layout: bool,
     layout_wanted: bool,
+    /// The rail shows only icons.
+    narrow: bool,
     /// Ticked while installing, put in place once the mod is there.
     layout_due: bool,
     // Everything that talks to the mod server runs in a thread, so the dispatch page never
@@ -335,6 +338,7 @@ impl AdapterApp {
             gui: None,
             layout: false,
             layout_wanted: read_setting(REG_LAYOUT, "1") != "0",
+            narrow: read_setting(REG_NARROW, "0") == "1",
             layout_due: false,
             catalog: Arc::default(),
             catalog_state: None,
@@ -723,8 +727,14 @@ impl AdapterApp {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 11.0;
+            if self.narrow {
+                ui.add_space(5.0);
+            }
             if let Some(logo) = self.images.get("builtin:hub").ready() {
                 ui.add(egui::Image::from_texture((logo.id(), Vec2::splat(34.0))));
+            }
+            if self.narrow {
+                return;
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -737,10 +747,12 @@ impl AdapterApp {
         let submods = self.submods.clone();
         let group = if submods.len() == 1 { "Modifikation" } else { "Modifikationen" };
         ui.add_space(12.0);
-        ui.add(egui::Label::new(RichText::new(group).size(12.0).family(theme::semibold()).color(theme::dim())).selectable(false));
-        ui.add_space(2.0);
+        if !self.narrow {
+            ui.add(egui::Label::new(RichText::new(group).size(12.0).family(theme::semibold()).color(theme::dim())).selectable(false));
+            ui.add_space(2.0);
+        }
         let publish = self.publish.operator() || self.publish.forced;
-        let below = (3.0 + f32::from(u8::from(publish))) * (NAV_HEIGHT + 3.0) + 7.0;
+        let below = (4.0 + f32::from(u8::from(publish))) * (NAV_HEIGHT + 3.0) + 7.0;
         egui::ScrollArea::vertical().id_salt("rail").auto_shrink([false, true]).max_height((ui.available_height() - below).max(60.0)).show(ui, |ui| {
             for submod in &submods {
                 self.nav_submod(ui, submod);
@@ -755,15 +767,21 @@ impl AdapterApp {
             self.nav(ui, Tab::Publish, "Veröffentlichen", false);
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            let label = if self.narrow { "Leiste ausklappen" } else { "Leiste einklappen" };
+            if self.nav_line(ui, false, icon::SIDEBAR, label, false) {
+                self.narrow = !self.narrow;
+                write_setting(REG_NARROW, if self.narrow { "1" } else { "0" });
+            }
             self.nav(ui, Tab::Game, "Spiel", false);
             let unread = self.tab != Tab::News && self.unread_news();
             self.nav(ui, Tab::News, "Neuigkeiten", unread);
         });
     }
 
-    fn nav_row(&mut self, ui: &mut Ui, tab: Tab, height: f32, name: &str) -> (egui::Rect, Color32) {
-        let (rect, item) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click());
-        let on = self.tab == tab;
+    /// The ground of an entry, the colour of its text and whether it was clicked. The narrow
+    /// rail has no room for names, there they show on hover.
+    fn nav_row(&self, ui: &mut Ui, on: bool, height: f32, name: &str) -> (egui::Rect, Color32, bool) {
+        let (rect, mut item) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click());
         item.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
         let lit = on || item.hovered() || item.has_focus();
         if lit {
@@ -773,28 +791,50 @@ impl AdapterApp {
             let bar = egui::Rect::from_min_size(egui::pos2(rect.left() - 12.0, rect.top() + 8.0), vec2(4.0, rect.height() - 16.0));
             ui.painter().rect_filled(bar, egui::CornerRadius { ne: 2, se: 2, ..Default::default() }, theme::bright());
         }
-        if item.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            self.tab = tab;
+        if self.narrow {
+            item = item.on_hover_text(name);
         }
-        (rect, if lit { theme::STRONG } else { theme::TEXT })
+        let clicked = item.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+        (rect, if lit { theme::STRONG } else { theme::TEXT }, clicked)
     }
 
     fn nav(&mut self, ui: &mut Ui, tab: Tab, label: &str, mark: bool) {
-        let glyph = tab.icon();
-        let (rect, color) = self.nav_row(ui, tab, NAV_HEIGHT, label);
-        let painter = ui.painter();
-        painter.text(rect.left_center() + vec2(24.0, 0.0), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(19.0), color);
-        painter.text(rect.left_center() + vec2(50.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), color);
-        if mark {
-            painter.circle_filled(rect.right_center() - vec2(16.0, 0.0), 4.0, theme::bright());
+        if self.nav_line(ui, self.tab == tab, tab.icon(), label, mark) {
+            self.tab = tab;
         }
+    }
+
+    fn nav_line(&self, ui: &mut Ui, on: bool, glyph: &str, label: &str, mark: bool) -> bool {
+        let (rect, color, clicked) = self.nav_row(ui, on, NAV_HEIGHT, label);
+        let painter = ui.painter();
+        let icon_x = if self.narrow { rect.width() / 2.0 } else { 24.0 };
+        painter.text(rect.left_center() + vec2(icon_x, 0.0), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(19.0), color);
+        if !self.narrow {
+            painter.text(rect.left_center() + vec2(50.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), color);
+        }
+        if mark {
+            let at = if self.narrow { rect.right_top() + vec2(-9.0, 11.0) } else { rect.right_center() - vec2(16.0, 0.0) };
+            painter.circle_filled(at, 4.0, theme::bright());
+        }
+        clicked
     }
 
     fn nav_submod(&mut self, ui: &mut Ui, submod: &Rc<Submod>) {
         let (glyph, state, state_color, spoken) = self.submod_state(submod);
-        let (rect, color) = self.nav_row(ui, Tab::Submod(submod.id.clone()), 58.0, &format!("{}, {spoken}", submod.name));
+        let tab = Tab::Submod(submod.id.clone());
+        let height = if self.narrow { 46.0 } else { 58.0 };
+        let (rect, color, clicked) = self.nav_row(ui, self.tab == tab, height, &format!("{}, {spoken}", submod.name));
+        if clicked {
+            self.tab = tab;
+        }
         let picture = self.submod_icon(submod);
-        tile(ui, egui::Rect::from_center_size(rect.left_center() + vec2(26.0, 0.0), Vec2::splat(36.0)), picture.as_ref(), &submod.name);
+        let center = if self.narrow { rect.center() } else { rect.left_center() + vec2(26.0, 0.0) };
+        let icon = egui::Rect::from_center_size(center, Vec2::splat(36.0));
+        tile(ui, icon, picture.as_ref(), &submod.name);
+        if self.narrow {
+            ui.painter().circle(icon.right_bottom() - vec2(3.0, 3.0), 5.0, state_color, Stroke::new(2.0, theme::chrome()));
+            return;
+        }
         let painter = ui.painter().with_clip_rect(rect.shrink(4.0));
         painter.text(rect.left_center() + vec2(54.0, -10.0), egui::Align2::LEFT_CENTER, &submod.name, egui::FontId::new(13.5, theme::semibold()), color);
         pill(&painter, rect.left_center() + vec2(53.0, 11.0), egui::Align2::LEFT_CENTER, &format!("{glyph} {state}"), state_color);
@@ -1365,7 +1405,7 @@ impl eframe::App for AdapterApp {
         let bar = |m: Margin| egui::Frame::new().fill(theme::chrome()).inner_margin(m);
         egui::Panel::left("rail")
             .frame(bar(Margin { left: 12, right: 12, top: 12, bottom: 12 }))
-            .exact_size(228.0)
+            .exact_size(if self.narrow { 68.0 } else { 228.0 })
             .resizable(false)
             .show_separator_line(false)
             .show(ui, |ui| self.rail(ui, frame));
