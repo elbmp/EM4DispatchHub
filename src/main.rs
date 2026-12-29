@@ -67,8 +67,7 @@ const NAV_HEIGHT: f32 = 44.0;
 const TITLE_HEIGHT: f32 = 48.0;
 const LOGO: &[u8] = include_bytes!("../assets/logo.png");
 const EM4P: &str = "https://github.com/annabelsandford/em4_mem_patch";
-// Swap in a new invite here when this one expires.
-const DISCORD: &str = "https://discord.gg/GwDf2mdtpY";
+const DISCORD: &str = "https://discord.gg/elbmp";
 // From steamapps\appmanifest_757210.acf and the game's steam_appid.txt.
 const STEAM_VALIDATE: &str = "steam://validate/757210";
 /// Where the hub keeps logfile.txt of the last crash: the next game start overwrites the original.
