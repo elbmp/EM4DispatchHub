@@ -168,8 +168,12 @@ fn dev_flag_on(mod_dir: &Path) -> bool {
     })
 }
 
-/// The dispatch configs in 4_LST whose server_path doesn't name `host`, by file name.
+/// The same dispatch centre under Elbstadt's own address.
+const ELBSTADT_HOST: &str = "lst.elbmp.de";
+
+/// The dispatch configs in 4_LST whose server_path names neither `host` nor its second address, by file name.
 fn foreign_configs(mod_dir: &Path, host: &str) -> (usize, Vec<String>) {
+    let ours = |server: &str| server.eq_ignore_ascii_case(host) || (host_of(mods::SERVER) == host && server.eq_ignore_ascii_case(ELBSTADT_HOST));
     let mut configs: Vec<(String, String)> = fs::read_dir(mod_dir.join("4_LST"))
         .into_iter()
         .flatten()
@@ -183,7 +187,7 @@ fn foreign_configs(mod_dir: &Path, host: &str) -> (usize, Vec<String>) {
         })
         .collect();
     configs.sort();
-    let foreign = configs.iter().filter(|(_, server)| !host_of(server).eq_ignore_ascii_case(host)).map(|(name, _)| name.clone()).collect();
+    let foreign = configs.iter().filter(|(_, server)| !ours(host_of(server))).map(|(name, _)| name.clone()).collect();
     (configs.len(), foreign)
 }
 
@@ -680,7 +684,7 @@ impl Page {
             let host = host_of(&server);
             let foreign = c.foreign_configs.iter().map(|n| format!("4_LST/{n}")).collect::<Vec<_>>().join(", ");
             let ok = foreign.is_empty();
-            check(ok, format!("Leitstellen-Config zeigt {}auf {host}", if ok { "" } else { "nicht " }), foreign);
+            check(ok, if ok { "Leitstellen-Config zeigt auf die Leitstelle".into() } else { format!("Leitstellen-Config zeigt nicht auf {host} oder {ELBSTADT_HOST}") }, foreign);
         }
         if c.dev_flag {
             check(self.dev_flag_ok, "Entwickler-Schalter ist an: ORGL_DEV = true".into(), DEV_FLAG_FILE.into());
@@ -1284,6 +1288,9 @@ mod tests {
         assert_eq!(foreign_configs(&root, "game.aublst.de"), (0, vec![]));
         put("4_LST/AUBMP.cfg", "\u{feff}{\"server_path\":\"https://game.aublst.de/backend/api.php\"}");
         put("4_LST/notes.txt", "x");
+        assert_eq!(foreign_configs(&root, "game.aublst.de"), (1, vec![]));
+        put("4_LST/AUBMP.cfg", "{\"server_path\":\"https://lst.elbmp.de/backend/api.php\"}");
+        assert_eq!(foreign_configs(&root, "localhost"), (1, vec!["AUBMP.cfg".to_string()]));
         assert_eq!(foreign_configs(&root, "game.aublst.de"), (1, vec![]));
         put("4_LST/Lokal.cfg", "{\"server_path\":\"http://localhost:8080/backend/api.php\"}");
         assert_eq!(foreign_configs(&root, "game.aublst.de"), (2, vec!["Lokal.cfg".to_string()]));
