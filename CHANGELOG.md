@@ -6,6 +6,7 @@ Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der
 
 ### Verbessert
 - Über Knöpfen, Auswahllisten und Kästchen zum Ankreuzen wird der Mauszeiger zur Hand.
+- Die Discord-Links führen jetzt zu discord.gg/elbmp.
 
 ## 2.16.2
 
