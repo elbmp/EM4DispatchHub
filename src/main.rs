@@ -8,6 +8,7 @@ mod discord;
 mod dispatch;
 mod gamecfg;
 mod images;
+mod layout;
 mod mods;
 mod notes;
 mod publish;
@@ -56,6 +57,7 @@ const REG_MOD_CHANNEL: &str = "ModChannel";
 const REG_NEWS_SEEN: &str = "NewsSeen";
 const REG_PROFILES: &str = "WindowProfiles";
 const REG_DISCORD_JOIN: &str = "DiscordJoin";
+const REG_LAYOUT: &str = "ElbstadtGui";
 const DEFAULT_GAME_DIR: &str = r"C:\Program Files\sixteentons entertainment\Emergency4";
 const DEFAULT_SYNC_FILE: &str = "input.txt";
 const BAR_BUTTON: f32 = 46.0;
@@ -67,6 +69,7 @@ const EM4P: &str = "https://github.com/annabelsandford/em4_mem_patch";
 const DISCORD: &str = "https://discord.gg/GwDf2mdtpY";
 /// AUBMP ships its interface installer and deinstaller here.
 const GUI_FOLDER: &str = r"Mods\AUBMP\2_GUI";
+const GUI_INSTALLER: &str = "gui_installer_11.exe";
 // From steamapps\appmanifest_757210.acf and the game's steam_appid.txt.
 const STEAM_VALIDATE: &str = "steam://validate/757210";
 /// Where the hub keeps logfile.txt of the last crash: the next game start overwrites the original.
@@ -162,11 +165,11 @@ impl Tab {
     fn heading(&self) -> (&'static str, &'static str) {
         match self {
             Tab::Dispatch => ("Leitstelle", "Spiel mit der Web-Leitstelle verbinden"),
-            Tab::Submod(_) => ("Submods", "Installieren und aktuell halten"),
-            Tab::Access => ("Zugänge", "Private Kanäle freischalten"),
-            Tab::Publish => ("Veröffentlichen", "Neue Version eines Submods hochladen"),
-            Tab::News => ("Neuigkeiten", "Änderungen an Submods, Hub und Leitstelle"),
-            Tab::Game => ("Spiel", "Ordner, Config und Einstellungen von EM4"),
+            Tab::Submod(_) => ("Modifikationen", "Installieren und aktuell halten"),
+            Tab::Access => ("Zugänge", "Für Tester: Vorabversionen freischalten"),
+            Tab::Publish => ("Veröffentlichen", "Neue Version einer Modifikation hochladen"),
+            Tab::News => ("Neuigkeiten", "Änderungen an Modifikationen, Hub und Leitstelle"),
+            Tab::Game => ("Spiel", "Ordner, Oberfläche und Einstellungen von Emergency 4"),
         }
     }
 
@@ -238,6 +241,11 @@ struct AdapterApp {
     settings: Option<Settings>,
     exe_info: Option<setup::ExeInfo>,
     gui: Option<setup::Gui>,
+    /// Elbstadt's own interface: in the game's `Data` or not, and whether the player wants it there.
+    layout: bool,
+    layout_wanted: bool,
+    /// Ticked while installing, put in place once the mod is there.
+    layout_due: bool,
     // Everything that talks to the mod server runs in a thread, so the dispatch page never
     // waits on it. An answer waits here until the window takes it.
     catalog: Arc<Mutex<Option<Result<mods::Catalog, String>>>>,
@@ -322,6 +330,9 @@ impl AdapterApp {
             settings: None,
             exe_info: None,
             gui: None,
+            layout: false,
+            layout_wanted: read_setting(REG_LAYOUT, "1") != "0",
+            layout_due: false,
             catalog: Arc::default(),
             catalog_state: None,
             submods: Vec::new(),
@@ -404,7 +415,7 @@ impl AdapterApp {
         if self.session.is_some() {
             Some("wird nach dem Trennen installiert")
         } else if self.job.is_some() {
-            Some("wird installiert, sobald der Submod fertig ist")
+            Some("wird installiert, sobald die Mod fertig ist")
         } else if self.publish.busy() {
             Some("wird nach dem Hochladen installiert")
         } else {
@@ -480,6 +491,7 @@ impl AdapterApp {
         let dir = Path::new(&self.game_dir);
         self.exe_info = setup::game_exe(dir).and_then(|exe| setup::exe_info(&exe));
         self.gui = setup::is_game_dir(dir).then(|| setup::gui_state(dir));
+        self.layout = layout::active(dir);
         self.game_cfg = if matches!(self.game_dir_state, Pick::Ok) && !dir.join(gamecfg::FILE).is_file() {
             Err("Noch keine em4.cfg. Das Spiel legt sie beim ersten Start an.".into())
         } else {
@@ -720,7 +732,7 @@ impl AdapterApp {
         ui.add_space(12.0);
         self.nav(ui, Tab::Dispatch, "Leitstelle", false);
         let submods = self.submods.clone();
-        let group = if submods.len() == 1 { "Submod" } else { "Submods" };
+        let group = if submods.len() == 1 { "Modifikation" } else { "Modifikationen" };
         ui.add_space(12.0);
         ui.add(egui::Label::new(RichText::new(group).size(12.0).family(theme::semibold()).color(theme::dim())).selectable(false));
         ui.add_space(2.0);
@@ -942,8 +954,8 @@ impl AdapterApp {
             }
             let open_crash = ui
                 .add_enabled(crashed_at.is_some(), egui::Button::new(with_icon(icon::WARN, "Letzter Absturz")))
-                .on_hover_text("Das Log des Spiels, das zuletzt abgestürzt ist. Während einer Sitzung geht es ohne Namen und IP-Adressen auch an den Betreiber der Leitstelle.")
-                .on_disabled_hover_text("Noch kein Absturz. Der Hub hebt das Log auf, wenn das Spiel abstürzt, während er offen ist.");
+                .on_hover_text("Das Log vom letzten Absturz. War der Hub dabei mit der Leitstelle verbunden, hat er es auch an deren Betreiber geschickt, ohne Namen und IP-Adressen.")
+                .on_disabled_hover_text("Noch kein Absturz. Stürzt das Spiel ab, während der Hub offen ist, liegt hier das Log.");
             if open_crash.clicked() {
                 shell_open(&crash.display().to_string());
             }
@@ -984,28 +996,51 @@ impl AdapterApp {
     /// Only tells: patching would mean shipping a modified game exe, and the GUI installer is
     /// AUBMP's, the player runs it. A warning's title opens where the fix is.
     fn game_checks(&self, ui: &mut Ui) {
+        self.check_marks(ui);
+        let game = Path::new(&self.game_dir);
+        let installer = game.join(GUI_FOLDER).join(GUI_INSTALLER);
+        let lock = if self.game_running {
+            Some("Erst das Spiel beenden.")
+        } else if !installer.is_file() {
+            Some(r"Der Installer fehlt. Er gehört in den Ordner Mods\AUBMP\2_GUI.")
+        } else {
+            None
+        };
+        let button = ui.add_enabled(lock.is_none(), egui::Button::new(with_icon(icon::MONITOR, "Auenburg-GUI installieren")));
+        if button.on_hover_text(installer.display().to_string()).on_disabled_hover_text(lock.unwrap_or_default()).clicked() {
+            // It takes no folder on the command line.
+            ui.ctx().copy_text(game.join("Data").display().to_string());
+            if !shell_open(&installer.display().to_string()) {
+                self.fail("Der GUI-Installer wurde nicht gestartet".into());
+            }
+        }
+        let text = "Der Installer fragt nach dem Ordner Data. Der Hub hat den Pfad dann schon kopiert, füg ihn mit Strg+V ein.";
+        ui.add(egui::Label::new(RichText::new(text).size(12.5).color(theme::dim())).wrap());
+    }
+
+    fn check_marks(&self, ui: &mut Ui) {
         use setup::Gui;
         let no_exe = (theme::OFF, "Keine Spiel-Exe", "Erst den Spielordner wählen.");
         let patch = match self.exe_info {
             None => no_exe,
-            Some(info) if info.large_address => (theme::GOOD, "4-GB-Patch aktiv", "Das Spiel darf bis zu 4 GB Speicher nutzen."),
+            Some(info) if info.large_address => (theme::GOOD, "4-GB-Patch aktiv", "Das Spiel kann bis zu 4 GB Arbeitsspeicher nutzen."),
             Some(info) if info.steam_drm => {
-                (theme::WARN, "4-GB-Patch fehlt", "Steam-Fassung ohne Patch. Das Spiel nutzt höchstens 2 GB Speicher.")
+                (theme::WARN, "4-GB-Patch fehlt", "Steam-Fassung ohne Patch. Das Spiel kann höchstens 2 GB Arbeitsspeicher nutzen.")
             }
-            Some(_) => (theme::WARN, "4-GB-Patch fehlt", "Das Spiel nutzt höchstens 2 GB Speicher."),
+            Some(_) => (theme::WARN, "4-GB-Patch fehlt", "Das Spiel kann höchstens 2 GB Arbeitsspeicher nutzen."),
         };
         let gui = match self.gui {
             None => no_exe,
             Some(Gui::Installed) => (theme::GOOD, "GUI installiert", "Das Spiel zeigt die Oberfläche von Auenburg."),
             Some(Gui::Missing) => {
-                (theme::WARN, "GUI fehlt", "Das Spiel zeigt die Original-Oberfläche. In 2_GUI gui_installer_11.exe ausführen.")
+                (theme::WARN, "GUI fehlt", "Das Spiel zeigt die Original-Oberfläche.")
             }
             Some(Gui::Partial) => {
-                (theme::WARN, "GUI unvollständig", "Einige Dateien weichen vom Installer ab. In 2_GUI gui_installer_11.exe noch einmal ausführen.")
+                (theme::WARN, "GUI unvollständig", "Einige Dateien weichen vom Installer ab. Führ ihn noch einmal aus.")
             }
         };
         let folder = Path::new(&self.game_dir).join(GUI_FOLDER).display().to_string();
-        let items = [(icon::MEMORY, patch, EM4P.to_string(), "EM4P öffnen"), (icon::MONITOR, gui, folder, "2_GUI öffnen")];
+        let items = [(icon::MEMORY, patch, EM4P.to_string(), "Patch im Browser öffnen"), (icon::MONITOR, gui, folder, "Ordner mit dem Installer öffnen")];
         ui.columns(2, |cols| {
             for (ui, (glyph, (color, title, detail), target, action)) in cols.iter_mut().zip(items) {
                 ui.horizontal(|ui| {
@@ -1019,6 +1054,44 @@ impl AdapterApp {
                     }
                 });
             }
+        });
+    }
+
+    pub fn set_layout(&mut self, on: bool) {
+        let game = Path::new(&self.game_dir);
+        let result = if on { layout::install(game) } else { layout::remove(game) };
+        self.layout = layout::active(game);
+        match result {
+            Ok(()) => {
+                self.want_layout(on);
+                self.note(Level::Good, if on { "Elbstadt-GUI eingesetzt" } else { "Elbstadt-GUI entfernt, die vorige Datei ist zurück" });
+            }
+            Err(e) => self.fail(format!("Elbstadt-GUI: {e}")),
+        }
+    }
+
+    pub fn want_layout(&mut self, on: bool) {
+        self.layout_wanted = on;
+        write_setting(REG_LAYOUT, if on { "1" } else { "0" });
+    }
+
+    /// Whether the chosen mod brings a layout the game doesn't show yet.
+    pub fn layout_missing(&self) -> bool {
+        !self.layout && self.active().is_some_and(|c| layout::brought_by(&self.mods_dir().join(&c.folder)))
+    }
+
+    fn layout_card(&mut self, ui: &mut Ui) {
+        ui.add(egui::Label::new(RichText::new(layout::ABOUT).size(12.5).color(theme::dim())).wrap());
+        ui.horizontal(|ui| {
+            let (glyph, color, state) = if self.layout { (icon::GOOD, theme::GOOD, "Eingesetzt") } else { (icon::INFO, theme::dim(), "Nicht eingesetzt") };
+            ui.label(RichText::new(glyph).size(20.0).color(color));
+            ui.label(RichText::new(state).size(14.5).color(theme::STRONG));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if self.layout { with_icon(icon::TRASH, "Entfernen") } else { with_icon(icon::DOWNLOAD, "Einsetzen") };
+                if ui.add_enabled(!self.game_running, egui::Button::new(label)).on_disabled_hover_text("Erst das Spiel beenden.").clicked() {
+                    self.set_layout(!self.layout);
+                }
+            });
         });
     }
 
@@ -1244,6 +1317,7 @@ impl eframe::App for AdapterApp {
             if self.gui.is_some_and(|g| g != setup::Gui::Installed) {
                 self.gui = Some(setup::gui_state(Path::new(&self.game_dir)));
             }
+            self.layout = layout::active(Path::new(&self.game_dir));
         }
         if self.checked.0.elapsed() >= RECHECK {
             self.check_updates();
@@ -1356,6 +1430,9 @@ impl eframe::App for AdapterApp {
                         egui::ScrollArea::vertical().id_salt("game_left").show(ui, |ui| {
                             card(ui, "Ordner und Config", |ui| self.paths(ui));
                             card(ui, "Speicher-Patch und AUBMP-GUI", |ui| self.game_checks(ui));
+                            if self.layout || self.layout_missing() {
+                                card(ui, "Elbstadt-GUI", |ui| self.layout_card(ui));
+                            }
                             card(ui, "Spieldateien", |ui| self.steam_check(ui));
                             card(ui, "Logs", |ui| self.logs(ui));
                         });

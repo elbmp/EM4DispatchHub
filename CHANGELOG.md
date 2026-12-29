@@ -6,8 +6,13 @@ Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der
 
 ### Neu
 - Die Seite Neuigkeiten zeigt auch, was sich an der Leitstelle geändert hat.
+- Elbstadt-GUI: Die Ladeleiste sitzt unten, unter dem Bild. Der Hub setzt sie beim Installieren mit ein, wenn der Haken gesetzt ist. Auf der Seite Spiel lässt sie sich einsetzen und entfernen. Andere Mods sehen aus wie vorher.
+- Ist Elbstadt gewählt und die Elbstadt-GUI fehlt, weist der Hub unten in der Leiste darauf hin.
 
 ### Verbessert
+- Die Mod kommt jetzt von download.elbmp.de. Ist die Adresse nicht erreichbar, lädt der Hub wie bisher von dl.aublst.de.
+- Viele Texte im Hub sind kürzer und klarer.
+- Der GUI-Installer von AUBMP lässt sich auf der Seite Spiel starten. Den Pfad zum Ordner Data kopiert der Hub vorher in die Zwischenablage.
 - Der Hub zeigt vor einem Update die genaue Downloadgröße. Er vergleicht dafür deine installierten Dateien mit der neuen Version.
 - Neue Fortschrittsbalken beim Installieren, Aktualisieren und Veröffentlichen. Du siehst den aktuellen Schritt, die Menge und den Anteil in Prozent.
 

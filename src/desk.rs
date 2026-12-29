@@ -277,7 +277,7 @@ impl AdapterApp {
             });
         });
         if self.desk.profiles.is_empty() {
-            let text = "Stell Leitstelle und Alarmmonitor hin, wie du sie brauchst, und speichere das als Profil. Ein Klick öffnet später alles wieder an seinem Platz.";
+            let text = "Stell die Fenster hin, wie du sie brauchst, und speichere sie als Profil. Später öffnet ein Klick alle wieder an derselben Stelle.";
             ui.add(egui::Label::new(RichText::new(text).size(12.0).color(theme::dim())).wrap());
         }
         let mut chosen = None;

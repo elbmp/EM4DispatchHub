@@ -143,7 +143,7 @@ impl AdapterApp {
         if !catalog.unknown_codes.is_empty() {
             self.codes.retain(|c| !catalog.unknown_codes.contains(c));
             write_setting(REG_MOD_CODES, &self.codes.join("\n"));
-            self.code_note = Some((false, format!("Der Code {} gehört zu keinem Kanal.", catalog.unknown_codes.join(", "))));
+            self.code_note = Some((false, format!("Den Code {} gibt es nicht.", catalog.unknown_codes.join(", "))));
         }
         if let Some(before) = self.before_code.take() {
             let opened: Vec<(String, String, String)> = self
@@ -160,7 +160,7 @@ impl AdapterApp {
                 let names: Vec<String> = opened.iter().map(|(_, channel, name)| format!("{name}, {}", mods::channel_label(channel))).collect();
                 self.code_note = Some((true, format!("Freigeschaltet: {}", names.join("; "))));
             } else if self.code_note.is_none() {
-                self.code_note = Some((true, "Den Kanal zu diesem Code hattest du schon.".into()));
+                self.code_note = Some((true, "Dieser Code war schon freigeschaltet.".into()));
             }
         }
         match mods::current_verdict(catalog.login, catalog.sent_with.as_deref(), self.login.as_deref()) {
@@ -201,7 +201,7 @@ impl AdapterApp {
             self.sizes.clear();
             match &result {
                 Ok(text) => self.note(Level::Good, text),
-                Err(e) => self.note(Level::Bad, &format!("Submod: {e}")),
+                Err(e) => self.note(Level::Bad, &format!("Installation: {e}")),
             }
             self.job_result = Some((id, result));
             self.installed_checked = None;
@@ -225,6 +225,14 @@ impl AdapterApp {
             self.auto_setup();
             self.load_configs();
             self.images.retry_missing();
+            if std::mem::take(&mut self.layout_due) && self.job_result.as_ref().is_some_and(|(_, r)| r.is_ok()) {
+                let mods_dir = self.mods_dir();
+                if self.configs.iter().any(|c| SUBMOD_IDS.contains(&c.mod_id.as_str()) && layout::brought_by(&mods_dir.join(&c.folder))) {
+                    self.set_layout(true);
+                } else {
+                    self.note(Level::Info, "Diese Version von Elbstadt bringt noch keine eigene GUI mit");
+                }
+            }
         }
         if self.installed_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             let mods_dir = self.mods_dir();
@@ -282,11 +290,11 @@ impl AdapterApp {
 
     /// While the list is empty: what the server said, instead of a page.
     pub fn no_submods(&mut self, ui: &mut Ui) {
-        card(ui, "Submods", |ui| {
+        card(ui, "Modifikationen", |ui| {
             let text = match &self.catalog_state {
                 None => "Die Liste wird geladen.".to_string(),
                 Some(Err(e)) => format!("Server nicht erreichbar: {e}"),
-                Some(Ok(())) => "Auf dem Server liegt noch kein Submod.".into(),
+                Some(Ok(())) => "Auf dem Server liegt noch keine Mod.".into(),
             };
             ui.add(egui::Label::new(RichText::new(text).color(theme::dim())).wrap());
             let busy = self.catalog_busy.load(Ordering::SeqCst);
@@ -490,7 +498,14 @@ impl AdapterApp {
             let hover = lock.clone().unwrap_or_else(|| "Es läuft schon eine Installation.".into());
             let button = big(label, theme::ON_PRIMARY, Color32::WHITE);
             if ui.add_enabled(lock.is_none() && idle, button).on_disabled_hover_text(hover).clicked() {
+                self.layout_due = !installed && self.layout_wanted && SUBMOD_IDS.contains(&submod.id.as_str());
                 self.start_job(submod, channel, true);
+            }
+            if !installed && !self.layout && SUBMOD_IDS.contains(&submod.id.as_str()) {
+                let hint = format!("{} Entfernen kannst du sie auf der Seite Spiel.", crate::layout::ABOUT);
+                if ui.checkbox(&mut self.layout_wanted, "Mit Elbstadt-GUI").on_hover_text(hint).changed() {
+                    self.want_layout(self.layout_wanted);
+                }
             }
         }
         let dir = mods::current_folder(&self.mods_dir(), &channel.folder);
@@ -528,7 +543,7 @@ impl AdapterApp {
             }
         }
         let busy = self.catalog_busy.load(Ordering::SeqCst) || self.update_busy.load(Ordering::SeqCst);
-        let hover = format!("Nach Updates für Submods und Hub suchen. Zuletzt um {}.", self.checked.1);
+        let hover = format!("Nach Updates für Mod und Hub suchen. Zuletzt um {}.", self.checked.1);
         if ui.add_enabled(!busy, quiet(icon::REFRESH.into())).on_hover_text(&hover).on_disabled_hover_text("Suche läuft").clicked() {
             self.check_updates();
         }
@@ -540,7 +555,7 @@ impl AdapterApp {
             ui.label(RichText::new(&about.tagline).size(19.0).family(theme::semibold()).color(theme::STRONG));
         }
         if about.text.is_empty() {
-            ui.label(RichText::new("Zu diesem Submod gibt es noch keine Beschreibung.").color(theme::dim()));
+            ui.label(RichText::new("Zu dieser Mod gibt es noch keine Beschreibung.").color(theme::dim()));
         } else {
             ui.add(egui::Label::new(RichText::new(&about.text).size(14.0).line_height(Some(21.0))).wrap());
         }
@@ -627,7 +642,7 @@ impl AdapterApp {
 
     /// Testers get a code for a private channel; it stays in the registry.
     pub fn access(&mut self, ui: &mut Ui) {
-        ui.add(egui::Label::new("Ein Code schaltet einen privaten Kanal frei. Neue Submods stehen danach links in der Liste.").wrap());
+        ui.add(egui::Label::new("Mit einem Zugangscode installierst du Versionen, die noch nicht für alle sichtbar sind.").wrap());
         let mut submit = false;
         ui.horizontal(|ui| {
             let field = egui::TextEdit::singleline(&mut self.code_input)
@@ -670,7 +685,7 @@ impl AdapterApp {
     }
 
     pub fn discord_login(&mut self, ui: &mut Ui) {
-        ui.add(egui::Label::new("Mit der passenden Rolle auf dem Discord-Server siehst du private Kanäle ohne Code.").wrap());
+        ui.add(egui::Label::new("Wer auf dem Discord-Server eine Testerrolle hat, meldet sich hier an und braucht keinen Code.").wrap());
         if let Some((cancel, _)) = &self.login_job {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new());
@@ -710,7 +725,7 @@ impl AdapterApp {
                 self.login_job = Some((cancel, slot));
                 self.login_note = None;
             }
-            if ui.checkbox(&mut self.join_guild, "Dabei dem AUBLst-Discord beitreten").changed() {
+            if ui.checkbox(&mut self.join_guild, "Dabei dem Discord-Server beitreten").changed() {
                 write_setting(REG_DISCORD_JOIN, if self.join_guild { "1" } else { "0" });
             }
             if let Some(note) = &self.login_note {
