@@ -1,6 +1,8 @@
 # EM4 Dispatch Hub
 
-Läuft auf dem Rechner mit Emergency 4 und verbindet das Spiel mit einer [AUBLst](https://github.com/itshypax/AUBLst)-Leitstelle. Der Adapter liest, was die Mod in die `logfile.txt` des Spiels schreibt (Fahrzeuge, Einsätze, Krankenhäuser, Funkmeldungen), schickt es an den Server und schreibt die Befehle der Leitstelle in die Sync-Datei, die die Mod liest.
+Läuft auf dem Rechner mit Emergency 4 und verbindet das Spiel mit der Leitstelle [EM4Dispatch](https://github.com/itshypax/EM4Dispatch). Der Adapter liest, was die Mod in die `logfile.txt` des Spiels schreibt (Fahrzeuge, Einsätze, Krankenhäuser, Funkmeldungen), schickt es an den Server und schreibt die Befehle der Leitstelle in die Sync-Datei, die die Mod liest.
+
+Der Hub ist aus dem [EMLstAdapter](https://github.com/Floko122/EMLstAdapter) von [Floko122](https://github.com/Floko122) hervorgegangen, die Leitstelle aus [EMDispatch](https://github.com/Floko122/EMDispatch), ebenfalls von Floko122. Danke dafür! Wer Floko unterstützen möchte, kann das auf [Ko-fi](https://ko-fi.com/Floko122) tun.
 
 Eine einzelne `EM4DispatchHub.exe`, ohne .NET und ohne Installation. Bis v2.11.2 hieß sie `AUBPlusHub.exe`, bis v2.5.0 `AUBLstHub.exe`, bis v1.6.1 `AUBLstAdapter.exe`, bis v1.3.0 `emlst-adapter.exe`. Liegt sie noch unter einem dieser Namen, benennt sie sich beim Start selbst um, außer neben ihr liegt schon eine `EM4DispatchHub.exe`.
 
@@ -73,4 +75,6 @@ cargo run
 
 Zum Bauen braucht es `rc.exe` aus dem Windows SDK, das der Exe ihr Symbol gibt (`assets/logo.ico`, Vorlage `assets/logo.svg`).
 
-Hervorgegangen aus dem C#-Adapter [Floko122/EMLstAdapter](https://github.com/Floko122/EMLstAdapter), Lizenz Apache 2.0. Die Icons sind [Phosphor Icons](https://phosphoricons.com) (MIT, siehe `assets/Phosphor-LICENSE.txt`).
+## Credits und Lizenz
+
+Originalprojekt: [EMLstAdapter](https://github.com/Floko122/EMLstAdapter) von [Floko122](https://github.com/Floko122), in C# geschrieben. Lizenz Apache 2.0 wie dort, siehe [LICENSE](LICENSE). Die Icons sind [Phosphor Icons](https://phosphoricons.com) (MIT, siehe `assets/Phosphor-LICENSE.txt`).

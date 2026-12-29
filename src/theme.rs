@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 /// The colours that follow the mod: surfaces, borders and the accent. Text and status
 /// colours stay the same, so "verbunden" is green everywhere.
@@ -221,17 +221,20 @@ pub fn progress(ui: &mut Ui, width: f32, share: Option<f32>, step: &str, numbers
 
     let track = Rect::from_min_max(pos2(rect.left(), rect.bottom() - BAR), rect.max);
     ui.painter().rect(track, BAR / 2.0, field(), Stroke::new(1.0, border()), StrokeKind::Outside);
-    let now = ui.input(|i| i.time);
+    let now = crate::season::motion(ui.ctx(), 0.033);
+    // A resting bar still shows how far the job is.
+    ui.ctx().request_repaint_after(Duration::from_millis(250));
     let clip = ui.clip_rect();
-    let light = |ui: &mut Ui, area: Rect, at: f32, color: Color32| {
+    let light = |ui: &mut Ui, area: Rect, color: Color32| {
+        let Some(now) = now else { return };
+        // Across the whole track, so the light keeps its pace while the bar grows.
+        let at = track.left() - 70.0 + (width + 140.0) * (now / 1.8).fract() as f32;
         ui.set_clip_rect(clip.intersect(area.shrink2(vec2(BAR / 2.0, 0.0))));
         let clear = color.gamma_multiply(0.0);
         let band = Rect::from_center_size(pos2(at, area.center().y), vec2(140.0, BAR));
         crate::shade(ui, band, true, &[(0.0, clear), (0.5, color), (1.0, clear)]);
         ui.set_clip_rect(clip);
     };
-    // Across the whole track, so the light keeps its pace while the bar grows.
-    let run = track.left() - 70.0 + (width + 140.0) * (now / 1.8).fract() as f32;
     match share {
         Some(share) => {
             // An id per step: the next step starts at its own share instead of running back.
@@ -244,12 +247,20 @@ pub fn progress(ui: &mut Ui, width: f32, share: Option<f32>, step: &str, numbers
                 ui.painter().circle_filled(fill.left_center() + vec2(round, 0.0), round, from);
                 ui.painter().circle_filled(fill.right_center() - vec2(round, 0.0), round, to);
                 crate::shade(ui, fill.shrink2(vec2(round, 0.0)), true, &[(0.0, from), (1.0, to)]);
-                light(ui, fill, run, Color32::from_white_alpha(70));
+                light(ui, fill, Color32::from_white_alpha(70));
             }
         }
-        None => light(ui, track, run, bright()),
+        None => light(ui, track, bright()),
     }
-    ui.ctx().request_repaint_after(Duration::from_millis(33));
+}
+
+/// egui's own spinner redraws the window as fast as the screen allows.
+pub fn spinner(ui: &mut Ui, size: f32) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, "Bitte warten"));
+    let turn = crate::season::motion(ui.ctx(), 0.033).unwrap_or(0.0) * std::f64::consts::TAU / 1.2;
+    let arc = (0..=20).map(|i| rect.center() + Vec2::angled((turn % std::f64::consts::TAU) as f32 + i as f32 * 0.22) * (size / 2.0 - 2.0));
+    ui.painter().line(arc.collect(), Stroke::new(2.5, bright()));
 }
 
 pub fn visuals() -> egui::Visuals {

@@ -688,7 +688,7 @@ impl AdapterApp {
         ui.add(egui::Label::new("Wer auf dem Discord-Server eine Testerrolle hat, meldet sich hier an und braucht keinen Code.").wrap());
         if let Some((cancel, _)) = &self.login_job {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new());
+                theme::spinner(ui, 18.0);
                 ui.label(RichText::new("Warte auf die Anmeldung im Browser").color(theme::dim()));
                 if ui.button("Abbrechen").clicked() {
                     cancel.store(true, Ordering::SeqCst);
@@ -981,7 +981,8 @@ fn note_picture(ui: &mut Ui, images: &mut Images, alt: &str, url: &str) {
         Picture::Loading => {
             let (rect, _) = ui.allocate_exact_size(vec2(width, 120.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 6, theme::boxed());
-            ui.put(egui::Rect::from_center_size(rect.center(), Vec2::splat(22.0)), egui::Spinner::new());
+            let middle = egui::Rect::from_center_size(rect.center(), Vec2::splat(22.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(middle), |ui| theme::spinner(ui, 22.0));
         }
         Picture::Missing => {
             let text = if alt.is_empty() { "Bild nicht geladen".to_string() } else { format!("Bild nicht geladen: {alt}") };
