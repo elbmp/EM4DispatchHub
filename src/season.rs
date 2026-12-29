@@ -47,14 +47,35 @@ fn animated() -> bool {
     on != 0
 }
 
+/// Counts frames that came too late against those in time: due after `step` seconds, there after `gap`.
+fn strain(late: u32, gap: f64, step: f64) -> u32 {
+    if gap > step + 0.03 { late + 1 } else { late.saturating_sub(1) }
+}
+
+/// Every step draws the whole window anew. A computer that cannot keep up for some seconds
+/// gets a still picture until the next start.
+fn too_slow(ctx: &egui::Context, step: f64, time: f64) -> bool {
+    let id = egui::Id::unique("season_strain");
+    let (last, mut late) = ctx.data(|d| d.get_temp::<(f64, u32)>(id)).unwrap_or((time, 0));
+    // Two effects ask in the same frame.
+    if late < LATE && time > last {
+        late = strain(late, time - last, step);
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (time, late)));
+    late >= LATE
+}
+
+const LATE: u32 = 40;
+
 /// Seconds for whatever moves; None while it should rest. The game gets the graphics card
-/// to itself, so behind it nothing moves.
+/// to itself, so beside it nothing moves.
 fn clock(ctx: &egui::Context, game: bool) -> Option<f64> {
     let (focused, hidden, time) = ctx.input(|i| (i.focused, i.viewport().minimized == Some(true), i.time));
-    if hidden || (game && !focused) || !animated() {
+    let step = if focused { 0.016 } else { 0.033 };
+    if hidden || game || !animated() || too_slow(ctx, step, time) {
         return None;
     }
-    ctx.request_repaint_after(Duration::from_millis(if focused { 16 } else { 33 }));
+    ctx.request_repaint_after(Duration::from_secs_f64(step));
     Some(time)
 }
 
@@ -454,6 +475,14 @@ pub fn back(ui: &Ui, season: Season, game: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_lasting_lag_stops_the_snow() {
+        let run = |gaps: &[f64]| gaps.iter().fold(0, |late, gap| strain(late, *gap, 0.016).min(LATE));
+        assert_eq!(run(&[0.07; 40]), LATE);
+        assert!(run(&[0.016, 0.016, 0.016, 0.3].repeat(50)) < LATE);
+        assert_eq!(run(&[0.033; 200]), 0);
+    }
 
     #[test]
     fn the_calendar_picks_the_season() {

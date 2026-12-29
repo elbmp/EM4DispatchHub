@@ -51,6 +51,7 @@ const REG_EMLST_CONFIG: &str = "SelectedConfigPath";
 const SUBMOD_IDS: [&str; 3] = ["ELBMP", "AUBPlus", "AUBMP_Hypax_Submod"];
 /// The config before the current one, for the switch.
 const REG_LAST_CONFIG: &str = "HubLastConfig";
+const REG_SEASON: &str = "SeasonalEffects";
 const REG_MOD_CODES: &str = "ModAccessCodes";
 const REG_MOD_CHANNEL: &str = "ModChannel";
 const REG_NEWS_SEEN: &str = "NewsSeen";
@@ -204,6 +205,7 @@ struct AdapterApp {
     config_state: Pick,
     session: Option<Session>,
     desk: desk::Desk,
+    seasonal: bool,
     /// From `--date`, to look at another season.
     day: Option<chrono::NaiveDate>,
     http: ureq::Agent,
@@ -289,6 +291,7 @@ impl AdapterApp {
             config_state: Pick::Missing,
             session: None,
             desk: desk::Desk::load(),
+            seasonal: read_setting(REG_SEASON, "1") == "1",
             day: None,
             http: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(10)))
@@ -1270,7 +1273,7 @@ impl eframe::App for AdapterApp {
         let palette = page.as_ref().map_or_else(|| self.active_palette(), |s| self.palette_of(&s.id));
         theme::use_palette(ui.ctx(), palette);
         let rows = self.status_rows();
-        let season = season::of(self.day.unwrap_or_else(|| chrono::Local::now().date_naive()));
+        let season = self.seasonal.then(|| season::of(self.day.unwrap_or_else(|| chrono::Local::now().date_naive()))).flatten();
         ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
         ui.spacing_mut().button_padding = vec2(11.0, 6.0);
         // As tall as a button, so a row's labels sit on its middle from the start.
@@ -1348,6 +1351,12 @@ impl eframe::App for AdapterApp {
                             card(ui, "Speicher-Patch und AUBMP-GUI", |ui| self.game_checks(ui));
                             card(ui, "Spieldateien", |ui| self.steam_check(ui));
                             card(ui, "Logs", |ui| self.logs(ui));
+                            card(ui, "Hub", |ui| {
+                                let hint = "Neben dem laufenden Spiel und auf langsamen Rechnern steht die Bewegung still.";
+                                if ui.checkbox(&mut self.seasonal, "Schnee, Feuerwerk und Ähnliches zur Jahreszeit").on_hover_text(hint).changed() {
+                                    write_setting(REG_SEASON, if self.seasonal { "1" } else { "0" });
+                                }
+                            });
                         });
                     });
                     ui.scope_builder(in_rect(right), |ui| {

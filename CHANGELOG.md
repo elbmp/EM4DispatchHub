@@ -2,6 +2,14 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.15.1
+
+### Neu
+- Schnee, Feuerwerk und die anderen Effekte zur Jahreszeit lassen sich auf der Seite Spiel unter "Hub" ausschalten.
+
+### Behoben
+- Der Schnee hat den Hub auf manchen Rechnern ruckeln lassen. Kommt ein Rechner nicht mit, bleibt das Bild nach ein paar Sekunden stehen. Während das Spiel läuft, bewegt sich nichts mehr.
+
 ## 2.15.0
 
 ### Neu
