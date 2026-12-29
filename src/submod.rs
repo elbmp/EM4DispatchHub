@@ -203,6 +203,13 @@ impl AdapterApp {
                 Ok(text) => self.note(Level::Good, text),
                 Err(e) => self.note(Level::Bad, &format!("Installation: {e}")),
             }
+            // The update may have renamed the folder the shortcut starts.
+            if result.is_ok()
+                && let Some(submod) = self.submods.iter().find(|s| s.id == id && shortcut::exists(&s.name)).cloned()
+                && let Err(e) = self.put_shortcut(&submod)
+            {
+                self.note(Level::Warn, &format!("Verknüpfung auf dem Desktop: {e}"));
+            }
             self.job_result = Some((id, result));
             self.installed_checked = None;
             if let Some(moved) = mods::moved_path(&self.last_config) {
@@ -239,6 +246,14 @@ impl AdapterApp {
             self.installed = found.filter_map(|c| Some((c.folder.clone(), mods::installed_in(&mods_dir, &c.folder)?))).collect();
             self.installed_checked = Some(Instant::now());
         }
+    }
+
+    fn put_shortcut(&self, submod: &Submod) -> Result<(), String> {
+        let exe = setup::game_exe(Path::new(&self.game_dir)).ok_or("Die Spiel-Exe fehlt")?;
+        let channel = submod.channel(&self.picks).ok_or("Die Mod ist nicht mehr im Katalog")?;
+        let dir = mods::current_folder(&self.mods_dir(), &channel.folder);
+        let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        shortcut::create(&submod.name, &exe, &folder, SUBMOD_IDS.contains(&submod.id.as_str()))
     }
 
     fn installed(&self, submod: &Submod) -> Option<&mods::Installed> {
@@ -537,6 +552,13 @@ impl AdapterApp {
             let repair = ui.add_enabled(lock.is_none() && idle, quiet(with_icon(icon::WRENCH, "Reparieren")));
             if repair.on_hover_text(REPAIR_HINT).on_disabled_hover_text(hover).clicked() {
                 self.start_job(submod, channel, false);
+            }
+            let hover = format!("Legt {0} als Verknüpfung auf den Desktop. Sie startet das Spiel gleich mit {0}, auch ohne den Hub.", submod.name);
+            if ui.add(quiet(icon::DESKTOP.into())).on_hover_text(hover).clicked() {
+                match self.put_shortcut(submod) {
+                    Ok(()) => self.note(Level::Good, &format!("{} liegt jetzt als Verknüpfung auf dem Desktop", submod.name)),
+                    Err(e) => self.fail(format!("Verknüpfung: {e}")),
+                }
             }
             if ui.add_enabled(dir.is_dir(), quiet(icon::FOLDER.into())).on_hover_text("Mod-Ordner öffnen").clicked() {
                 shell_open(&dir.display().to_string());

@@ -148,6 +148,7 @@ pub mod icon {
     pub const SIDEBAR: &str = "\u{EC24}";
     pub const WINDOW: &str = "\u{E5DA}";
     pub const MONITOR: &str = "\u{E32E}";
+    pub const DESKTOP: &str = "\u{E560}";
     pub const SPEAKER: &str = "\u{E44A}";
     pub const MEMORY: &str = "\u{E9C4}";
     pub const SAVE: &str = "\u{E248}";

@@ -14,6 +14,7 @@ mod notes;
 mod publish;
 mod season;
 mod setup;
+mod shortcut;
 mod submod;
 mod switch;
 mod theme;
