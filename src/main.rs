@@ -938,8 +938,8 @@ impl AdapterApp {
                 ui.end_row();
                 ui.label("");
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut s.fullscreen, "Vollbild");
-                    ui.checkbox(&mut s.shadows, "Schatten");
+                    ui.checkbox(&mut s.fullscreen, "Vollbild").on_hover_cursor(egui::CursorIcon::PointingHand);
+                    ui.checkbox(&mut s.shadows, "Schatten").on_hover_cursor(egui::CursorIcon::PointingHand);
                 });
                 ui.end_row();
                 for ((_, label, max), v) in gamecfg::DETAILS.iter().zip(&mut s.details) {
@@ -1461,7 +1461,7 @@ impl eframe::App for AdapterApp {
                             card(ui, "Logs", |ui| self.logs(ui));
                             card(ui, "Hub", |ui| {
                                 let hint = "Neben dem laufenden Spiel und auf langsamen Rechnern steht die Bewegung still.";
-                                if ui.checkbox(&mut self.seasonal, "Schnee, Feuerwerk und Ähnliches zur Jahreszeit").on_hover_text(hint).changed() {
+                                if ui.checkbox(&mut self.seasonal, "Schnee, Feuerwerk und Ähnliches zur Jahreszeit").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).changed() {
                                     write_setting(REG_SEASON, if self.seasonal { "1" } else { "0" });
                                 }
                             });

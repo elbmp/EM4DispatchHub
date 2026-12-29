@@ -273,6 +273,7 @@ pub fn visuals() -> egui::Visuals {
     v.text_edit_bg_color = Some(field());
     v.hyperlink_color = LINK;
     v.weak_text_color = Some(dim());
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     v.selection.bg_fill = PRIMARY;
     v.selection.stroke = Stroke::new(1.0, ON_PRIMARY);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border());

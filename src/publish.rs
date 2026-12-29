@@ -914,7 +914,7 @@ impl Page {
             });
         }
         if self.checks.dev_flag {
-            ui.checkbox(&mut self.dev_flag_ok, "Absichtlich so veröffentlichen");
+            ui.checkbox(&mut self.dev_flag_ok, "Absichtlich so veröffentlichen").on_hover_cursor(egui::CursorIcon::PointingHand);
         }
         ui.separator();
         match &self.delta {
@@ -1043,7 +1043,7 @@ impl Page {
                             self.confirm = true;
                         }
                     }
-                    ui.checkbox(&mut self.draft, "Nur als Entwurf").on_hover_text("Niemand sieht ihn. Freigeben, ändern oder löschen geht in der Zentrale.");
+                    ui.checkbox(&mut self.draft, "Nur als Entwurf").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Niemand sieht ihn. Freigeben, ändern oder löschen geht in der Zentrale.");
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.label(RichText::new(glyph).size(20.0).color(color));
