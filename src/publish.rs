@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::mods::{self, Entry, HashCache, Origin};
 use crate::theme::icon;
+use crate::notes::{self, Block};
 use crate::{adapter, cred, read_setting, theme, with_icon, write_setting};
 
 /// Players' saves and the dispatch config with their own server_path stay theirs.
@@ -21,6 +22,12 @@ const KEEP: &[&str] = &["Save/**", "4_LST/*.cfg"];
 const CRED_TARGET: &str = "AUBLst Hub/Betreiberschluessel";
 /// The Elbstadt developer switch; a release with it on shows debug commands to players.
 const DEV_FLAG_FILE: &str = "Scripts/Game/Command/FOXBFEINIT.script";
+/// The headline and the text under the buttons of the mod's own main menu.
+const MENU_HEAD: &str = "ID_ELB_NEWS_HEAD";
+const MENU_NEWS: &str = "ID_ELB_NEWS";
+/// What fits there above the line that always stays.
+const MENU_LINES: usize = 9;
+const MENU_WIDTH: usize = 36;
 
 #[derive(Debug, Default)]
 pub struct Delta {
@@ -124,19 +131,28 @@ fn release_info(bytes: &[u8]) -> Option<Vec<u8>> {
     if release == name {
         return None;
     }
-    let text = format!("{}{release}{}", &text[..start], &text[start + name.len()..]);
-    Some(match bytes {
+    Some(encode_like(bytes, &format!("{}{release}{}", &text[..start], &text[start + name.len()..])))
+}
+
+fn encode_like(original: &[u8], text: &str) -> Vec<u8> {
+    match original {
         [0xFF, 0xFE, ..] => [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect(),
         [0xEF, 0xBB, 0xBF, ..] => [0xEF, 0xBB, 0xBF].into_iter().chain(text.bytes()).collect(),
-        _ => text.into_bytes(),
-    })
+        _ => text.as_bytes().to_vec(),
+    }
 }
 
 /// Ships e4mod.info without "WIP" from a copy at `copy`; the author's folder stays as it is.
 fn ship_release_info(d: &mut Delta, mod_dir: &Path, copy: &Path, cache: &mut HashCache) -> std::io::Result<()> {
-    let Some(f) = d.files.iter_mut().find(|f| f.path.eq_ignore_ascii_case("e4mod.info")) else { return Ok(()) };
-    let Some(bytes) = release_info(&fs::read(mod_dir.join(&f.path))?) else { return Ok(()) };
-    fs::write(copy, &bytes)?;
+    let Some(path) = d.files.iter().map(|f| &f.path).find(|p| p.eq_ignore_ascii_case("e4mod.info")).cloned() else { return Ok(()) };
+    let Some(bytes) = release_info(&fs::read(mod_dir.join(&path))?) else { return Ok(()) };
+    ship_copy(d, &path, &bytes, copy, cache)
+}
+
+/// Ships `bytes`, written to `copy`, in place of the author's file.
+fn ship_copy(d: &mut Delta, path: &str, bytes: &[u8], copy: &Path, cache: &mut HashCache) -> std::io::Result<()> {
+    let Some(f) = d.files.iter_mut().find(|f| f.path == path) else { return Ok(()) };
+    fs::write(copy, bytes)?;
     let old = std::mem::replace(&mut f.sha256, cache.hash(copy, false)?);
     (f.size, f.origin) = (bytes.len() as u64, Origin::Mod);
     let (path, size, sha) = (f.path.clone(), f.size, f.sha256.clone());
@@ -149,9 +165,123 @@ fn ship_release_info(d: &mut Delta, mod_dir: &Path, copy: &Path, cache: &mut Has
         }
     }
     d.upload.retain(|u| !u.0.is_empty());
-    d.upload.push((path.clone(), size, sha));
+    if !d.upload.iter().any(|u| u.2 == sha) {
+        d.upload.push((path.clone(), size, sha));
+    }
     d.sources.insert(path, copy.to_path_buf());
     Ok(())
+}
+
+/// The game's fonts and its text files stay within ASCII, umlauts are written out.
+fn game_text(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.replace("**", "").chars() {
+        match c {
+            'ä' => out += "ae",
+            'ö' => out += "oe",
+            'ü' => out += "ue",
+            'Ä' => out += "Ae",
+            'Ö' => out += "Oe",
+            'Ü' => out += "Ue",
+            'ß' => out += "ss",
+            '„' | '“' | '”' | '«' | '»' => out.push('"'),
+            '‚' | '‘' | '’' => out.push('\''),
+            '\u{2013}' | '\u{2014}' => out.push('-'),
+            '…' => out += "...",
+            '\\' => out.push('/'),
+            c if c == ' ' || c.is_ascii_graphic() => out.push(c),
+            c if c.is_whitespace() => out.push(' '),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Up to the full stop that ends a real word and has a capital after it, so "ca. 5" stays whole.
+fn first_sentence(text: &str) -> &str {
+    let end = text.match_indices(". ").map(|(i, _)| i).find(|&i| {
+        let word = text[..i].rsplit(' ').next().unwrap_or_default();
+        word.chars().count() > 3 && word.ends_with(char::is_alphabetic) && text[i + 2..].starts_with(char::is_uppercase)
+    });
+    end.map_or(text, |i| &text[..=i])
+}
+
+fn wrapped_lines(text: &str) -> usize {
+    let (mut lines, mut used) = (1, 0);
+    for word in text.split_whitespace() {
+        if used > 0 && used + 1 + word.len() > MENU_WIDTH {
+            (lines, used) = (lines + 1, 0);
+        }
+        used += word.len() + usize::from(used > 0);
+    }
+    lines
+}
+
+/// The first sentences of up to three points that fit in the menu, in their order, each
+/// with a dash in front.
+fn menu_points(notes: &str) -> Vec<String> {
+    let blocks = notes::parse(notes);
+    let mut lines: Vec<&str> = blocks.iter().filter_map(|b| if let Block::Point(t) = b { Some(t.as_str()) } else { None }).collect();
+    if lines.is_empty() {
+        lines = blocks.iter().filter_map(|b| if let Block::Text(t) = b { Some(t.as_str()) } else { None }).collect();
+    }
+    let (mut list, mut used) = (Vec::new(), 0);
+    for text in lines.into_iter().map(|t| game_text(first_sentence(t))).filter(|t| !t.trim().is_empty()) {
+        let text = format!("- {text}");
+        let need = wrapped_lines(&text);
+        if list.len() < 3 && used + need <= MENU_LINES {
+            used += need;
+            list.push(text);
+        }
+    }
+    list
+}
+
+fn game_string<'a>(text: &'a str, id: &str) -> Option<&'a str> {
+    let open = format!("<string name=\"{id}\">");
+    let start = text.find(&open)? + open.len();
+    Some(&text[start..start + text[start..].find("</string>")?])
+}
+
+/// A mainmenu.xml with the news of `version`. The last paragraph stays, it holds the
+/// author's fixed line. None when the mod has no news in its menu.
+fn menu_strings(text: &str, version: &str, points: &[String]) -> Option<String> {
+    let (head, news) = (game_string(text, MENU_HEAD)?, game_string(text, MENU_NEWS)?);
+    let title = format!("{} {version}", head.rsplit_once(' ').map_or(head, |(lead, _)| lead));
+    let fixed = news.rsplit_once("\\n\\n").map(|(_, last)| last.to_string());
+    let escape = |t: &String| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let points = points.iter().map(escape).collect::<Vec<_>>().join("\\n");
+    let body = std::iter::once(points).chain(fixed).collect::<Vec<_>>().join("\\n\\n");
+    let tag = |id: &str, value: &str| format!("<string name=\"{id}\">{value}</string>");
+    Some(text.replacen(&tag(MENU_HEAD, head), &tag(MENU_HEAD, &title), 1).replacen(&tag(MENU_NEWS, news), &tag(MENU_NEWS, &body), 1))
+}
+
+/// Puts the notes into the mod's main menu, in copies beside `copy`. Without notes the
+/// menu keeps what the author wrote.
+fn ship_menu_news(d: &mut Delta, mod_dir: &Path, copy: &Path, version: &str, notes: &str, cache: &mut HashCache) -> std::io::Result<()> {
+    let points = menu_points(notes);
+    if points.is_empty() || version.is_empty() {
+        return Ok(());
+    }
+    // Notes are written in German only.
+    let english = ["What is new is listed in the EM4 Dispatch Hub.".to_string()];
+    let menus = |p: &&String| p.to_lowercase().starts_with("strings/") && p.to_lowercase().ends_with("/mainmenu.xml");
+    let paths: Vec<String> = d.files.iter().map(|f| &f.path).filter(menus).cloned().collect();
+    for path in paths {
+        let bytes = fs::read(mod_dir.join(&path))?;
+        let Ok(text) = crate::gamecfg::decode(&bytes) else { continue };
+        let points = if path.to_lowercase().contains("/en/") { &english[..] } else { &points[..] };
+        if let Some(text) = menu_strings(&text, version, points) {
+            ship_copy(d, &path, &encode_like(&bytes, &text), &copy.with_extension(path.replace('/', " ")), cache)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the mod's main menu has a place for news.
+fn has_menu_news(mod_dir: &Path) -> bool {
+    let text = fs::read(mod_dir.join("Strings/mainmenu.xml")).ok().and_then(|b| crate::gamecfg::decode(&b).ok()).unwrap_or_default();
+    game_string(&text, MENU_HEAD).is_some() && game_string(&text, MENU_NEWS).is_some()
 }
 
 /// The version players read in the name, "Elbstadt V0.4.1" gives "0.4.1".
@@ -418,6 +548,7 @@ struct Checks {
     /// (in e4mod.info, for players)
     name: Option<(String, String)>,
     dev_flag: bool,
+    menu_news: bool,
     /// The base folder exists and holds files; an empty base would upload the whole mod.
     base_ok: bool,
 }
@@ -606,7 +737,7 @@ impl Page {
         let (configs, foreign_configs) = foreign_configs(&mod_dir, host_of(&mods::server()));
         let base_ok = fs::read_dir(&base_dir).is_ok_and(|mut d| d.next().is_some());
         let game_running = self.checks.game_running;
-        self.checks = Checks { game_running, configs, foreign_configs, name: release_name(&mod_dir), dev_flag: dev_flag_on(&mod_dir), base_ok };
+        self.checks = Checks { game_running, configs, foreign_configs, name: release_name(&mod_dir), dev_flag: dev_flag_on(&mod_dir), menu_news: has_menu_news(&mod_dir), base_ok };
         self.suggest();
         self.delta = None;
         // Fresh slots: a run for the folder picked before writes into one nobody reads any more.
@@ -616,13 +747,18 @@ impl Page {
             return;
         }
         let (slot, counting) = (self.comparing.clone(), self.counting.clone());
+        let (version, notes) = (self.version.trim().to_string(), self.notes.clone());
         std::thread::spawn(move || {
             let mut cache = HashCache::load(adapter::beside_exe("hashcache.json"));
             static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let copy = std::env::temp_dir().join(format!("AUBLst Publish {} {run} e4mod.info", std::process::id()));
             let result = delta(&mod_dir, &base_dir, &mut cache, &|i, n| *counting.lock().unwrap() = (i, n))
-                .and_then(|mut d| ship_release_info(&mut d, &mod_dir, &copy, &mut cache).map(|()| d))
+                .and_then(|mut d| {
+                    ship_release_info(&mut d, &mod_dir, &copy, &mut cache)?;
+                    ship_menu_news(&mut d, &mod_dir, &copy, &version, &notes, &mut cache)?;
+                    Ok(d)
+                })
                 .map_err(|e| e.to_string());
             let _ = cache.save();
             *slot.lock().unwrap() = Some(result);
@@ -977,6 +1113,19 @@ impl Page {
         }
     }
 
+    /// What the notes turn into in the mod's main menu.
+    fn menu_news(&self, ui: &mut Ui) {
+        if !self.checks.menu_news {
+            return;
+        }
+        let points = menu_points(&self.notes);
+        let title = if points.is_empty() { "Hauptmenü: Der Text aus der Mod bleibt." } else { "Im Hauptmenü der Mod steht dann:" };
+        ui.label(RichText::new(title).size(12.5).family(theme::semibold()).color(theme::STRONG));
+        for point in points {
+            small(ui, &point);
+        }
+    }
+
     fn notes_card(&mut self, ui: &mut Ui, images: &mut crate::Images, bottom: f32) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Änderungen").size(14.5).family(theme::semibold()).color(theme::STRONG));
@@ -991,6 +1140,8 @@ impl Page {
             egui::ScrollArea::vertical().id_salt(("notes", self.preview)).max_height(height).auto_shrink(false).show(ui, |ui| {
                 if self.preview {
                     crate::notes_view(ui, images, &self.notes);
+                    ui.add_space(12.0);
+                    self.menu_news(ui);
                 } else {
                     let field = egui::TextEdit::multiline(&mut self.notes).hint_text("Was ist neu? Spieler lesen das im Hub und auf Discord.");
                     ui.add(field.frame(egui::Frame::NONE).desired_width(f32::INFINITY).min_size(vec2(0.0, height)));
@@ -1089,6 +1240,7 @@ impl Page {
             if self.notes.trim().is_empty() {
                 ui.label(RichText::new("Die Änderungen sind noch leer.").size(13.0).color(theme::WARN_TEXT));
             }
+            self.menu_news(ui);
             ui.add_space(4.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = RichText::new("Veröffentlichen").size(14.0).color(theme::ON_PRIMARY);
@@ -1267,6 +1419,67 @@ mod tests {
 
         assert_eq!(release_info(b"<mod name=\"Fertig\"/>"), None, "nothing to take out, nothing to ship");
         assert_eq!(release_info(b"<mod name=\"wip Test\"/>").as_deref(), Some(&b"<mod name=\"Test\"/>"[..]));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn notes_become_short_lines_the_game_can_show() {
+        let notes = "# Neu\n- 42-ITW-1 rückt auf Wunsch ohne Notarzt aus, wählbar im Spiel und in der Leitstelle. Ohne Notarzt dauert es länger.\n\
+            - Wird unterwegs doch ein Notarzt gebraucht, holt ihn der ITW an der Wache ab und fährt dann weiter.\n\
+            - Die Wechsellader melden der Leitstelle, welcher Abrollbehälter geladen ist.\n- **1-HLF-2** trägt „HLF 02“";
+        assert_eq!(menu_points(notes), [
+            "- 42-ITW-1 rueckt auf Wunsch ohne Notarzt aus, waehlbar im Spiel und in der Leitstelle.",
+            "- Wird unterwegs doch ein Notarzt gebraucht, holt ihn der ITW an der Wache ab und faehrt dann weiter.",
+            "- Die Wechsellader melden der Leitstelle, welcher Abrollbehaelter geladen ist.",
+        ]);
+        let long = format!("- {}\n- Kurz", "Wort ".repeat(80));
+        assert_eq!(menu_points(&long), ["- Kurz"], "what doesn't fit is left out");
+        assert_eq!(menu_points("- **1-HLF-2** trägt „HLF 02“\n- Tor\n- Straße\n- Vier"), ["- 1-HLF-2 traegt \"HLF 02\"", "- Tor", "- Strasse"], "three at most");
+        assert_eq!(menu_points("Nur ein Satz. Und noch einer."), ["- Nur ein Satz."], "notes without points");
+        assert!(menu_points("# Neu\n\n").is_empty());
+        assert_eq!(first_sentence("Dauert ca. 5 Minuten, z. B. Nachts. Danach mehr."), "Dauert ca. 5 Minuten, z. B. Nachts.");
+    }
+
+    #[test]
+    fn the_main_menu_ships_with_the_news_and_the_folder_stays() {
+        let root = std::env::temp_dir().join(format!("aublst-menu-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["Base", "Sub/Strings/DE", "Sub/Strings/EN"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let utf16 = |text: &str| -> Vec<u8> { [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect() };
+        let menu = |head: &str, news: &str| {
+            utf16(&format!("<strings>\r\n<string name=\"ID_ELB_NEWS_HEAD\">{head}</string>\r\n<string name=\"ID_ELB_NEWS\">{news}</string>\r\n</strings>"))
+        };
+        let german = menu("Neu in 0.5.7", "Alt.\\n\\nAuch alt.\\n\\nLeitstelle: lst.elbmp.de");
+        fs::write(root.join("Sub/Strings/mainmenu.xml"), &german).unwrap();
+        fs::write(root.join("Sub/Strings/DE/mainmenu.xml"), &german).unwrap();
+        fs::write(root.join("Sub/Strings/EN/mainmenu.xml"), menu("New in 0.5.7", "Old.\\n\\nDispatch: lst.elbmp.de")).unwrap();
+        fs::write(root.join("Sub/Strings/gui.xml"), "<strings/>").unwrap();
+        let (sub, copy) = (root.join("Sub"), root.join("run 1.info"));
+        assert!(has_menu_news(&sub));
+
+        let mut cache = HashCache::load(root.join("cache.json"));
+        let mut d = delta(&sub, &root.join("Base"), &mut cache, &|_, _| {}).unwrap();
+        let before = d.upload.clone();
+        ship_menu_news(&mut d, &sub, &copy, "0.5.8", "", &mut cache).unwrap();
+        assert_eq!(d.upload, before, "no notes, no change");
+        ship_menu_news(&mut d, &sub, &copy, "0.5.8", "- Tor & Straße < 3 m\n- Boot", &mut cache).unwrap();
+
+        assert_eq!(fs::read(sub.join("Strings/mainmenu.xml")).unwrap(), german, "the author's file is untouched");
+        let shipped = |rel: &str| fs::read(&d.sources[rel]).unwrap();
+        let expected = menu("Neu in 0.5.8", "- Tor &amp; Strasse &lt; 3 m\\n- Boot\\n\\nLeitstelle: lst.elbmp.de");
+        assert_eq!(shipped("Strings/mainmenu.xml"), expected);
+        assert_eq!(shipped("Strings/DE/mainmenu.xml"), expected);
+        assert_eq!(shipped("Strings/EN/mainmenu.xml"), menu("New in 0.5.8", "What is new is listed in the EM4 Dispatch Hub.\\n\\nDispatch: lst.elbmp.de"));
+        assert_eq!(d.sources.len(), 3);
+        let mut hashes: Vec<&str> = d.upload.iter().map(|u| u.2.as_str()).collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        assert_eq!((hashes.len(), d.upload.len()), (3, 3), "equal files go up once");
+        for f in &d.files {
+            assert!(d.upload.iter().any(|u| u.2 == f.sha256 && u.1 == f.size), "{} is in the upload", f.path);
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 
