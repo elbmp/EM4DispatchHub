@@ -843,10 +843,26 @@ pub struct Job {
     pub result: Option<Result<String, String>>,
 }
 
-fn fetch_http(http: &ureq::Agent) -> impl FnMut(&Entry, &mut dyn Write) -> Result<(), String> + '_ {
+/// The server signs links for the second address, both serve the same files.
+const DOWNLOADS: [&str; 2] = ["https://download.elbmp.de/", "https://dl.aublst.de/"];
+
+/// Asks the first address, and the second for the rest of the job once that one fails.
+fn fetch_http<'a>(http: &'a ureq::Agent, [first, second]: [&'a str; 2]) -> impl FnMut(&Entry, &mut dyn Write) -> Result<(), String> + 'a {
+    let get = |url: &str| http.get(url).config().timeout_connect(Some(Duration::from_secs(10))).build().header("User-Agent", "AUBLstHub").call();
+    let mut first_works = true;
     move |entry, out| {
         let url = entry.url.as_deref().unwrap_or_default();
-        let res = http.get(url).header("User-Agent", "AUBLstHub").call().map_err(|e| format!("{}: {e}", entry.path))?;
+        let moved = url.strip_prefix(second).filter(|_| first_works).and_then(|file| {
+            let res = get(&format!("{first}{file}")).ok();
+            // A parked domain answers 200 as well, with a page.
+            let res = res.filter(|r| r.status() == 200 && r.headers().get("content-type").is_some_and(|t| t == "application/octet-stream"));
+            first_works = res.is_some();
+            res
+        });
+        let res = match moved {
+            Some(res) => res,
+            None => get(url).map_err(|e| format!("{}: {e}", entry.path))?,
+        };
         match res.status().as_u16() {
             200 => {}
             403 => return Err("Der Download-Link ist abgelaufen. Bitte noch einmal starten.".into()),
@@ -896,7 +912,7 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
         let plan = plan(&manifest, &mods_dir, &mut cache, trust, &checked);
         let _ = cache.save();
         let plan = plan?;
-        let mut fetch = fetch_http(&http);
+        let mut fetch = fetch_http(&http, DOWNLOADS);
         let copying = format!("Aus {} kopieren", manifest.base_folder);
         let step = |origin, done, total| set(if origin == Origin::Base { &copying } else { LOADING }, done, total);
         let result = apply(&manifest, &plan, &game_dir, &old, &mut cache, &mut fetch, &step);
@@ -927,6 +943,45 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
 
 #[cfg(test)]
 mod tests {
+    /// Serves one answer to every request and counts them.
+    fn host(kind: &'static str, body: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (address, asked) = (format!("http://{}/", listener.local_addr().unwrap()), std::sync::Arc::<std::sync::atomic::AtomicUsize>::default());
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 2048]);
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        (address, asked)
+    }
+
+    #[test]
+    fn downloads_fall_back_to_the_old_address() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let http = super::agent(std::time::Duration::from_secs(5));
+        let load = |first: &str, second: &str| {
+            let mut fetch = super::fetch_http(&http, [first, second]);
+            let entry = super::Entry { path: "a".into(), size: 5, sha256: String::new(), origin: super::Origin::Mod, url: Some(format!("{second}ab?e=1&s=2")) };
+            let mut out = Vec::new();
+            (0..2).for_each(|_| fetch(&entry, &mut out).unwrap());
+            String::from_utf8(out).unwrap()
+        };
+        let (new, new_asked) = host("application/octet-stream", "neu..");
+        let (old, old_asked) = host("application/octet-stream", "alt..");
+        let (parked, parked_asked) = host("text/html", "<p>");
+        assert_eq!(load(&new, &old), "neu..neu..");
+        assert_eq!((new_asked.load(SeqCst), old_asked.load(SeqCst)), (2, 0));
+        assert_eq!(load(&parked, &old), "alt..alt..", "a page is no file");
+        assert_eq!((parked_asked.load(SeqCst), old_asked.load(SeqCst)), (1, 2), "the first address is asked once");
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        assert_eq!(load(&format!("http://{closed}/"), &old), "alt..alt..");
+    }
+
     #[test]
     fn the_catalog_tells_what_became_of_the_login() {
         use super::{LoginCheck, parse_catalog};
