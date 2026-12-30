@@ -967,14 +967,15 @@ impl Page {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(count.to_string()).size(18.0).family(theme::semibold()).color(theme::STRONG));
-                            if let Some((version, counts)) = &since {
-                                small(ui, &format!("{} seit {version}", counts[i]));
+                            if let Some((_, counts)) = &since {
+                                small(ui, &format!("({})", counts[i]));
                             }
                         });
                         small(ui, label);
                     }
                 });
-                small(ui, &format!("Dateien gegenüber {}", self.base_folder));
+                let last = since.map(|(version, _)| format!(", in Klammern gegenüber {version}")).unwrap_or_default();
+                small(ui, &format!("Dateien gegenüber {}{last}", self.base_folder));
             }
             Some(Err(e)) => {
                 ui.add(egui::Label::new(RichText::new(e).color(theme::BAD_TEXT)).wrap());
