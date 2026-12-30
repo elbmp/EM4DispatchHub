@@ -5,7 +5,7 @@ Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der
 ## 2.16.4
 
 ### Neu
-- Hast du eine Beta installiert, schreibt der Hub beim Spielen mit, wie viel Speicher EM4 belegt. Stürzt das Spiel ab, steht der Verlauf am Ende des Absturz-Logs. Der Hub muss dafür offen sein, minimiert reicht.
+- Hast du eine Beta installiert und das Spiel stürzt ab, ergänzt der Hub das Absturz-Log: mit welchem Fehler EM4 endete, was Windows dazu vermerkt hat und wie viel Speicher das Spiel über die Zeit belegte. Der Hub muss dafür offen sein, minimiert reicht.
 
 ### Verbessert
 - Beim Veröffentlichen einer Mod bleiben die Sicherungsordner von Texture Studio draußen.

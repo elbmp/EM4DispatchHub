@@ -1,5 +1,6 @@
-//! How much memory the game takes while a beta is installed. Em4.exe is a 32-bit program: it
-//! dies without a word once its address space is full, and neither its log nor Windows says so.
+//! What the log of a crashed game leaves out, collected while a beta is installed: how the game
+//! ended, what Windows noted, and its memory. Em4.exe is a 32-bit program and dies without a
+//! word once its address space is full.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,9 @@ struct Sample {
 #[derive(Default)]
 pub struct Track {
     pid: u32,
+    beta: bool,
+    started: Option<Instant>,
+    exit: Option<u32>,
     rows: Vec<(String, Sample)>,
     last: Option<Instant>,
 }
@@ -34,8 +38,8 @@ impl Track {
         }
     }
 
-    /// What goes to the end of a crash log, empty if nothing was measured.
-    pub fn report(&self) -> String {
+    /// Empty if nothing was measured.
+    fn report(&self) -> String {
         let Some((_, last)) = self.rows.last() else { return String::new() };
         let most = self.rows.iter().map(|(_, s)| s.address_mb).max().unwrap_or_default();
         let mut out = format!(
@@ -62,21 +66,119 @@ pub fn watch(game_dir: fn() -> String) -> Arc<Mutex<Track>> {
     let track = Arc::new(Mutex::new(Track::default()));
     let shared = track.clone();
     std::thread::spawn(move || {
-        let mut on = false;
+        let mut process: Option<Process> = None;
         loop {
             std::thread::sleep(Duration::from_secs(1));
+            if let Some(p) = &process {
+                if let Some(code) = p.exit_code() {
+                    shared.lock().unwrap().exit = Some(code);
+                    process = None;
+                } else if let Some(sample) = p.sample() {
+                    let time = chrono::Local::now().format("%H:%M:%S").to_string();
+                    shared.lock().unwrap().add(time, Instant::now(), sample);
+                }
+                continue;
+            }
             let Some(pid) = adapter::game_pid().filter(|pid| *pid != 0) else { continue };
             if shared.lock().unwrap().pid != pid {
-                on = beta_installed(&Path::new(&game_dir()).join("Mods"));
-                *shared.lock().unwrap() = Track { pid, ..Default::default() };
+                let beta = beta_installed(&Path::new(&game_dir()).join("Mods"));
+                *shared.lock().unwrap() = Track { pid, beta, started: Some(Instant::now()), ..Default::default() };
             }
-            if on && let Some(sample) = sample(pid) {
-                let time = chrono::Local::now().format("%H:%M:%S").to_string();
-                shared.lock().unwrap().add(time, Instant::now(), sample);
+            if shared.lock().unwrap().beta {
+                process = Process::open(pid);
             }
         }
     });
     track
+}
+
+/// What a beta adds to the log of a crashed game: how it ended, what Windows noted about it and
+/// its memory. Waits, because Windows writes its entry some seconds after the crash.
+pub fn crash_report(track: &Mutex<Track>) -> String {
+    let (pid, started) = {
+        let t = track.lock().unwrap();
+        match t.started {
+            Some(started) if t.beta => (t.pid, started),
+            _ => return String::new(),
+        }
+    };
+    let mut noted = Vec::new();
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_secs(1));
+        noted = windows_log(started.elapsed());
+        // 1001 can also be a warning from long before the crash.
+        if noted.iter().any(|line| !line.contains("Windows 1001:")) {
+            break;
+        }
+    }
+    let t = track.lock().unwrap();
+    if t.pid != pid {
+        return String::new(); // the next game already runs
+    }
+    let mut out = String::from("\r\n--- EM4DispatchHub: Absturzgrund\r\n");
+    match t.exit {
+        Some(code) => out.push_str(&format!("EM4 endete mit Code {code:#010X}{}\r\n", meaning(code))),
+        None => out.push_str("Rueckgabecode von EM4 unbekannt\r\n"),
+    }
+    if noted.is_empty() {
+        out.push_str("Windows hat keinen Fehler zu EM4 vermerkt\r\n");
+    }
+    for line in noted {
+        out.push_str(&line);
+        out.push_str("\r\n");
+    }
+    out + &t.report()
+}
+
+fn meaning(code: u32) -> &'static str {
+    match code {
+        0 => " (selbst beendet, ohne Fehler)",
+        1 => " (selbst beendet oder von aussen geschlossen)",
+        3 => " (vom Spiel selbst abgebrochen)",
+        0xC000_0005 => " (Zugriff auf ungueltigen Speicher)",
+        0xC000_0017 => " (kein Speicher mehr frei)",
+        0xC000_00FD => " (Stapelueberlauf)",
+        0xC000_0374 => " (beschaedigter Speicher)",
+        0xE06D_7363 => " (nicht abgefangener Fehler im Spiel)",
+        _ => "",
+    }
+}
+
+/// Windows' own entries about the game: 1000 crash, 1001 error report, 1002 hang.
+fn windows_log(since: Duration) -> Vec<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let query = format!(
+        "/q:*[System[(EventID=1000 or EventID=1001 or EventID=1002) and TimeCreated[timediff(@SystemTime) <= {}]]]",
+        since.as_millis() + 5000
+    );
+    let output = std::process::Command::new("wevtutil")
+        .args(["qe", "Application", &query, "/f:xml"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    output.map(|o| entries(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+}
+
+/// One line per entry that names the game. The fields have names only on newer Windows, so all
+/// of them go along except paths, which could hold the player's name.
+fn entries(xml: &str) -> Vec<String> {
+    let between = |s: &str, from: &str, to: &str| {
+        let s = &s[s.find(from)? + from.len()..];
+        Some(s[..s.find(to)?].to_string())
+    };
+    let mut out = Vec::new();
+    for event in xml.split("<Event ").skip(1) {
+        let data: Vec<String> = event.split("<Data").skip(1).filter_map(|d| between(d, ">", "</Data>")).collect();
+        if !data.iter().any(|d| crate::setup::GAME_EXES.iter().any(|exe| d.eq_ignore_ascii_case(exe))) {
+            continue;
+        }
+        let id = between(event, "<EventID", "</EventID>").and_then(|s| s.split_once('>').map(|(_, id)| id.to_string()));
+        let time = between(event, "SystemTime='", "'").and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok());
+        let time = time.map(|t| t.with_timezone(&chrono::Local).format("%H:%M:%S").to_string());
+        let fields: Vec<&str> = data.iter().map(|d| d.trim()).filter(|d| !d.is_empty() && !d.contains(['\\', '\n'])).collect();
+        out.push(format!("{} Windows {}: {}", time.unwrap_or_default(), id.unwrap_or_default(), fields.join(", ")));
+    }
+    out
 }
 
 /// VM_COUNTERS_EX of the Windows driver kit, windows-sys doesn't have it.
@@ -92,25 +194,43 @@ struct VmCounters {
     private_usage: usize,
 }
 
-fn sample(pid: u32) -> Option<Sample> {
-    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessVmCounters};
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    let mut c = VmCounters::default();
-    // SAFETY: the handle is ours and closed again, the size passed is that of the struct written to.
-    let status = unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return None;
-        }
+/// The running game. Held open, so its exit code is still there once it is gone.
+struct Process(windows_sys::Win32::Foundation::HANDLE);
+
+impl Process {
+    fn open(pid: u32) -> Option<Self> {
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        // SAFETY: a plain call, the handle is closed on drop.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        (!handle.is_null()).then_some(Self(handle))
+    }
+
+    /// None while it runs.
+    fn exit_code(&self) -> Option<u32> {
+        use windows_sys::Win32::{Foundation::STILL_ACTIVE, System::Threading::GetExitCodeProcess};
+        let mut code = 0;
+        // SAFETY: the handle is open and `code` outlives the call.
+        let ok = unsafe { GetExitCodeProcess(self.0, &mut code) } != 0;
+        (ok && code != STILL_ACTIVE as u32).then_some(code)
+    }
+
+    fn sample(&self) -> Option<Sample> {
+        use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessVmCounters};
+        let mut c = VmCounters::default();
         let size = size_of::<VmCounters>() as u32;
-        let status = NtQueryInformationProcess(process, ProcessVmCounters, (&raw mut c).cast(), size, std::ptr::null_mut());
-        CloseHandle(process);
-        status
-    };
-    let mb = |bytes: usize| bytes as u64 / (1024 * 1024);
-    // An ending process still answers, with nothing left in it.
-    (status >= 0 && c.virtual_size > 0).then(|| Sample { private_mb: mb(c.private_usage), address_mb: mb(c.virtual_size) })
+        // SAFETY: the handle is open and the size passed is that of the struct written to.
+        let status = unsafe { NtQueryInformationProcess(self.0, ProcessVmCounters, (&raw mut c).cast(), size, std::ptr::null_mut()) };
+        let mb = |bytes: usize| bytes as u64 / (1024 * 1024);
+        // An ending process still answers, with nothing left in it.
+        (status >= 0 && c.virtual_size > 0).then(|| Sample { private_mb: mb(c.private_usage), address_mb: mb(c.virtual_size) })
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // SAFETY: opened in `open`, closed only here.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
 }
 
 #[cfg(test)]
@@ -152,11 +272,30 @@ mod tests {
         let ping = Path::new(&std::env::var("WINDIR").unwrap()).join("SysWOW64/ping.exe");
         let mut child = std::process::Command::new(ping).args(["-n", "4", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(500));
-        let running = sample(child.id());
+        let process = Process::open(child.id()).unwrap();
+        assert_eq!(process.exit_code(), None);
+        let s = process.sample().expect("a running program answers");
         child.kill().unwrap();
         child.wait().unwrap();
-        let s = running.expect("a running program answers");
+        assert_eq!(process.exit_code(), Some(1), "still there after its end");
         assert!((1..4096).contains(&s.address_mb) && s.private_mb <= s.address_mb, "{s:?}");
-        assert_eq!(sample(0), None, "pid 0 stands for: can't tell");
+    }
+
+    #[test]
+    fn windows_entries_about_the_game_lose_their_paths() {
+        let event = |id: &str, data: &str| {
+            format!("<Event xmlns='x'><System><EventID{id}</EventID><TimeCreated SystemTime='2026-12-29T19:51:14.5Z'/></System><EventData>{data}</EventData></Event>")
+        };
+        let xml = [
+            event(">1000", "<Data Name='AppName'>em4.exe</Data><Data Name='ModuleName'>vision71.dll</Data><Data Name='ExceptionCode'>c0000005</Data><Data Name='AppPath'>C:\\Users\\Max\\Em4.exe</Data><Data Name='X'></Data>"),
+            event(" Qualifiers='0'>1001", "<Data>RADAR_PRE_LEAK_WOW64</Data><Data>Em4.exe</Data>"),
+            event(">1000", "<Data Name='AppName'>openem4.exe</Data>"),
+        ]
+        .concat();
+        let lines = entries(&xml);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].ends_with(":51:14 Windows 1000: em4.exe, vision71.dll, c0000005"), "{lines:?}");
+        assert!(lines[1].ends_with(" Windows 1001: RADAR_PRE_LEAK_WOW64, Em4.exe"), "{lines:?}");
+        assert!(entries("").is_empty());
     }
 }
