@@ -8,6 +8,7 @@ Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der
 - Windows Defender hat die Versionen 2.16.6 und 2.16.7 bei einigen gelöscht. Nach allem, was wir geprüft haben, war das ein Fehlalarm. Neue Versionen erscheinen jetzt erst, wenn der Virenscan von Microsoft nichts meldet.
 - Startet ein Update nicht, kehrt der Hub zur vorherigen Version zurück und läuft weiter.
 - Ab dieser Version prüft der Hub vor jedem Update, ob die Datei vollständig ist und wirklich von uns kommt.
+- Einstellungen liegen jetzt in `%LOCALAPPDATA%\EM4 Dispatch Hub\Einstellungen.json` statt in der Registry. Was du eingestellt hast, übernimmt der Hub. Anmeldung und Schlüssel bleiben in der Anmeldeinformationsverwaltung von Windows.
 
 ## 2.16.7
 

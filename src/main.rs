@@ -14,6 +14,7 @@ mod mods;
 mod notes;
 mod publish;
 mod season;
+mod settings;
 mod setup;
 mod submod;
 mod switch;
@@ -32,23 +33,17 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Stroke, Ui, Vec2, vec2};
 use serde_json::Value;
-use winreg::RegKey;
-use winreg::enums::HKEY_CURRENT_USER;
 
 use adapter::{Api, Level, Session, Shared, log_error};
 use gamecfg::{GameCfg, Settings};
 use images::{Images, Picture};
+use settings::{read_setting, write_setting};
 use submod::{Submod, notes_view};
 use theme::{icon, with_icon};
 
-// Same key and value names as the C# adapter, so a switch keeps the chosen paths.
-const REG_KEY: &str = r"Software\EMLst";
+// The names of the settings, from when they were in the registry.
 const REG_GAME_DIR: &str = "SelectedFolderPath";
-/// Not the C# adapter's name, see `REG_EMLST_CONFIG`.
 const REG_CONFIG: &str = "HubConfigPath";
-/// AUBMP's own EmLst.exe keeps its config here. The hub used to write it too, which pointed
-/// EmLst at the submod's config, so it is only read to take over a player's old choice.
-const REG_EMLST_CONFIG: &str = "SelectedConfigPath";
 /// The submod's mod ids, today's and the ones before its renamings.
 const SUBMOD_IDS: [&str; 3] = ["ELBMP", "AUBPlus", "AUBMP_Hypax_Submod"];
 /// The config before the current one, for the switch.
@@ -88,24 +83,6 @@ fn load_config(path: &Path) -> Result<Config, String> {
         serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("Kein gültiges JSON: {e}"))?;
     let api = raw["server_path"].as_str().ok_or("In der Config fehlt server_path")?.to_string();
     Ok(Config { api, mod_id: raw["mod_id"].clone(), raw })
-}
-
-fn read_setting(name: &str, default: &str) -> String {
-    RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(REG_KEY)
-        .and_then(|k| k.get_value::<String, _>(name))
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| default.to_string())
-}
-
-fn write_setting(name: &str, value: &str) {
-    let result = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(REG_KEY)
-        .and_then(|(k, _)| k.set_value(name, &value.to_string()));
-    if let Err(e) = result {
-        log_error(&format!("Einstellung {name} nicht gespeichert: {e}"));
-    }
 }
 
 /// The mod id as the game and the sync payload expect it: a JSON string without quotes.
@@ -301,7 +278,7 @@ impl AdapterApp {
             token: String::new(),
             game_dir: read_setting(REG_GAME_DIR, DEFAULT_GAME_DIR),
             game_dir_state: Pick::Missing,
-            config_path: read_setting(REG_CONFIG, &read_setting(REG_EMLST_CONFIG, "config.cfg")),
+            config_path: read_setting(REG_CONFIG, &settings::emlst_config().unwrap_or_else(|| "config.cfg".into())),
             config: None,
             config_state: Pick::Missing,
             session: None,
@@ -386,9 +363,9 @@ impl AdapterApp {
             return;
         }
         write_setting(REG_CONFIG, &self.config_path);
-        let current = read_setting(REG_EMLST_CONFIG, "");
+        let current = settings::emlst_config().unwrap_or_default();
         if let Some(file) = emlst_config(Path::new(&current), &Path::new(&self.game_dir).join("Mods")) {
-            write_setting(REG_EMLST_CONFIG, &file.display().to_string());
+            settings::set_emlst_config(&file.display().to_string());
         }
     }
 
@@ -1539,6 +1516,7 @@ fn main() -> eframe::Result {
     if update::take_new_name() {
         return Ok(());
     }
+    settings::move_in();
     let publish = args.iter().any(|a| a == "--publish");
     let day = args.iter().skip_while(|a| *a != "--date").nth(1).and_then(|d| d.parse().ok());
     eframe::run_native(

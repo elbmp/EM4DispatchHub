@@ -43,7 +43,7 @@ Solange eine Sitzung läuft, schickt der Adapter das Log des Fensters alle fünf
 
 Stürzt das Spiel ab, legt der Adapter dessen Log als `absturz-logfile.txt` neben die Exe. Läuft gerade eine Sitzung, schickt er außerdem die letzten 2 MB davon an den Server (`crash_log`), wo der Betreiber sie 14 Tage lang herunterladen kann. Benutzerprofile und IP-Adressen ersetzt er vorher wie oben, die Zeilen mit den Spielernamen lässt er weg.
 
-Wer bisher den C#-Adapter benutzt hat, muss nichts neu einstellen: Spielordner und Config übernimmt der Hub beim ersten Start aus dessen Registry-Schlüssel (`HKCU\Software\EMLst`). Die Config merkt er sich danach getrennt, damit `EmLst.exe` aus AUBMP bei seiner eigenen bleibt.
+Wer bisher den C#-Adapter benutzt hat, muss nichts neu einstellen: Spielordner und Config übernimmt der Hub beim ersten Start aus dessen Registry-Schlüssel (`HKCU\Software\EMLst`). Danach stehen die Einstellungen in `%LOCALAPPDATA%\EM4 Dispatch Hub\Einstellungen.json`. Die Config merkt er sich getrennt, damit `EmLst.exe` aus AUBMP bei seiner eigenen bleibt.
 
 ## Seiten der Submods
 
