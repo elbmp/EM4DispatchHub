@@ -5,7 +5,7 @@ Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der
 ## 2.16.7
 
 ### Neu
-- Fenster mit Leitstelle, Wachmonitor oder Handbuch haben einen Vollbildmodus: F11 drücken oder den Knopf in der Titelleiste nehmen. Die Leiste kommt zurück, wenn du die Maus an den oberen Rand schiebst. F11 beendet das Vollbild.
+- Fenster mit Leitstelle, Wachmonitor oder Handbuch haben einen Vollbildmodus: F11 drücken oder den Knopf in der Titelleiste nehmen. Die Leiste kommt zurück, wenn du die Maus an den oberen Rand schiebst.
 
 ## 2.16.6
 

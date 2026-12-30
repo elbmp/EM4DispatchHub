@@ -287,7 +287,7 @@ impl WebApp {
             if tool(ui, icon::FULL_SCREEN, if screen { "Vollbild beenden (F11)" } else { "Vollbild (F11)" }) {
                 window::toggle_full_screen(ui.ctx());
             }
-            if let Some(hint) = hint.or(screen.then_some("F11 beendet das Vollbild")) {
+            if let Some(hint) = hint {
                 ui.add_space(6.0);
                 ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(theme::dim())).selectable(false));
             }
@@ -370,9 +370,9 @@ impl eframe::App for WebApp {
                 let [x, y, w, h] = at.area;
                 window::put(id, [x, y - 1, w, h]);
             }
-            self.bar_until.set(now + Duration::from_secs(4));
-        } else if ctx.pointer_hover_pos().is_some_and(|at| at.y < BAR) {
-            self.bar_until.set(self.bar_until.get().max(now + Duration::from_secs(1)));
+            self.bar_until.set(now);
+        } else if self.bar_until.get() > now && ctx.pointer_hover_pos().is_some_and(|at| at.y < BAR) {
+            self.bar_until.set(now + Duration::from_secs(1));
         }
         let rest = self.bar_until.get().saturating_duration_since(now);
         let shown = !screen || !rest.is_zero();
