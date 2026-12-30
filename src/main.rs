@@ -668,11 +668,10 @@ impl AdapterApp {
             }
             (None, None) => return,
         };
-        let result = std::process::Command::new(&exe)
-            .args(["-game", "-mod", &folder])
-            .current_dir(&self.game_dir)
-            .spawn();
-        if let Err(e) = result {
+        // The folder is quoted only where needed, the game parses its command line itself.
+        let folder = if folder.contains(' ') { format!("\"{folder}\"") } else { folder };
+        // Not Command: where EM4 is set to run as administrator, it fails unless the hub runs as one too.
+        if let Err(e) = shell_run(&exe.display().to_string(), &format!("-game -mod {folder}"), &self.game_dir) {
             self.fail(format!("{} lässt sich nicht starten: {e}", exe.display()));
         }
     }
@@ -1332,14 +1331,20 @@ fn resolution_combo(ui: &mut Ui, s: &mut Settings) {
 /// Opens a URL in the browser or a folder in Explorer. explorer.exe itself drops URLs
 /// with a query string and opens Documents instead.
 fn shell_open(url: &str) -> bool {
+    shell_run(url, "", "").is_ok()
+}
+
+/// Windows asks for administrator rights if the program needs them. An empty `dir` keeps the hub's own.
+fn shell_run(file: &str, args: &str, dir: &str) -> std::io::Result<()> {
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (verb, file) = (wide("open"), wide(url));
-    // SAFETY: both strings are NUL-terminated and outlive the call.
+    let (verb, file, args, folder) = (wide("open"), wide(file), wide(args), wide(dir));
+    let folder = if dir.is_empty() { std::ptr::null() } else { folder.as_ptr() };
+    // SAFETY: all strings are NUL-terminated and outlive the call.
     let result = unsafe {
-        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), folder, SW_SHOWNORMAL)
     };
-    result as usize > 32
+    if result as usize > 32 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 impl eframe::App for AdapterApp {
