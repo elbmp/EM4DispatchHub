@@ -1,6 +1,6 @@
 [package]
 name = "aublst-adapter"
-version = "2.16.7"
+version = "2.16.8"
 edition = "2024"
 
 [[bin]]
