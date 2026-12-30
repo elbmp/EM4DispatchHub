@@ -306,6 +306,7 @@ mod tests {
         assert!(verify("9.0.0", &SHA256.replace('a', "b"), None, SIGNATURE, &key).is_err());
         assert!(verify("9.0.0", SHA256, Some(&digest), "", &key).is_err());
         assert!(verify("9.0.0", SHA256, Some(&digest), SIGNATURE, &public_key("")).is_err());
+        assert_eq!(public_key(UPDATE_KEY).len(), 32);
     }
 
     #[test]
