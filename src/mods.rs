@@ -32,6 +32,7 @@ pub const LOCAL_ONLY: &[&str] = &[
     "**/absturz-logfile.txt",
     "Scripts/**/*.py",
     "Scripts/Source/**",
+    "**/Texture Studio Sicherung/**",
     // EM4's editor/debug mode copies loaded models to <model>.__em4debug_<pid>_<n>.v3o.
     "**/*.__em4debug_*",
 ];
@@ -1080,6 +1081,7 @@ mod tests {
                 "4_LST/AUBLstHub.old",
                 "4_LST/hashcache.json",
                 "4_LST/absturz-logfile.txt",
+                "Models/Vehicles/X/Texture Studio Sicherung/a.png",
                 "3_FMS/Client/EmergencyXFMSClient.log",
                 "4_LST/AUBMP.cfg",
                 "Scripts/build.py",

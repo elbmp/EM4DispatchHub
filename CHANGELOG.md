@@ -2,6 +2,14 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.4
+
+### Neu
+- Hast du eine Beta installiert und das Spiel stürzt ab, ergänzt der Hub das Absturz-Log: mit welchem Fehler EM4 endete, was Windows dazu vermerkt hat und wie viel Speicher das Spiel über die Zeit belegte. Der Hub muss dafür offen sein, minimiert reicht.
+
+### Verbessert
+- Beim Veröffentlichen einer Mod bleiben die Sicherungsordner von Texture Studio draußen.
+
 ## 2.16.3
 
 ### Verbessert
