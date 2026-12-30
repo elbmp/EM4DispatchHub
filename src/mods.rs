@@ -2,6 +2,7 @@
 //! target manifest: every file of the mod folder with its SHA-256, either copied from
 //! the player's own AUBMP ("base") or downloaded ("mod"). Nothing downloaded is ever run.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -204,6 +205,7 @@ pub struct Entry {
     pub size: u64,
     pub sha256: String,
     pub origin: Origin,
+    /// On a base file: the server hands it out to players without the AUBMP.
     pub url: Option<String>,
 }
 
@@ -370,10 +372,14 @@ fn present(m: &Manifest, entry: &Entry, mod_dir: &Path, cache: &mut HashCache, t
     target.is_file() && (kept || cache.hash(&target, trust).is_ok_and(|h| h == entry.sha256))
 }
 
-/// What `plan` would download, without reading the base folder: its files cost no download.
+/// What `plan` would download, without reading the base folder: files lying there cost no download.
 pub fn download_size(m: &Manifest, mods_dir: &Path, cache: &mut HashCache) -> u64 {
     let dir = current_folder(mods_dir, &m.folder);
-    let own = m.files.iter().filter(|e| e.origin == Origin::Mod && !matches_any(LOCAL_ONLY, &e.path));
+    let base_dir = mods_dir.join(&m.base_folder);
+    let base_by_hash: HashMap<&str, &str> = m.base.iter().map(|e| (e.sha256.as_str(), e.path.as_str())).collect();
+    let in_base = |e: &Entry| base_by_hash.get(e.sha256.as_str()).is_some_and(|rel| join(&base_dir, rel).is_file());
+    let loads = |e: &&Entry| e.origin == Origin::Mod || e.url.is_some() && !in_base(e);
+    let own = m.files.iter().filter(|e| !matches_any(LOCAL_ONLY, &e.path)).filter(loads);
     own.filter(|e| !present(m, e, &dir, cache, true)).map(|e| e.size).sum()
 }
 
@@ -406,9 +412,6 @@ fn in_unit_of(bytes: u64, whole: u64) -> String {
 /// player's server (see `carry_server`).
 pub fn plan(m: &Manifest, mods_dir: &Path, cache: &mut HashCache, trust: bool, progress: &dyn Fn(usize, usize)) -> Result<Plan, String> {
     let (mod_dir, base_dir) = (mods_dir.join(&m.folder), mods_dir.join(&m.base_folder));
-    if !base_dir.is_dir() {
-        return Err(format!("{} fehlt im Ordner Mods. Nötig ist {} {}.", m.base_folder, m.base_folder, m.base_label));
-    }
     let base_by_hash: HashMap<&str, &str> = m.base.iter().map(|e| (e.sha256.as_str(), e.path.as_str())).collect();
     let mut plan = Plan::default();
     let mut base_wrong = Vec::new();
@@ -428,10 +431,14 @@ pub fn plan(m: &Manifest, mods_dir: &Path, cache: &mut HashCache, trust: bool, p
                 let source = base_by_hash.get(entry.sha256.as_str()).map(|rel| join(&base_dir, rel));
                 match source.filter(|s| cache.hash(s, trust).is_ok_and(|h| h == entry.sha256)) {
                     Some(source) => plan.copy.push((source, entry.clone())),
+                    None if entry.url.is_some() => plan.download.push(entry.clone()),
                     None => base_wrong.push(base_by_hash.get(entry.sha256.as_str()).copied().unwrap_or(&entry.path)),
                 }
             }
         }
+    }
+    if !base_wrong.is_empty() && !base_dir.is_dir() {
+        return Err(format!("{} fehlt im Ordner Mods. Nötig ist {} {}.", m.base_folder, m.base_folder, m.base_label));
     }
     if !base_wrong.is_empty() {
         // Players report the message as is, so it has to name the files.
@@ -600,13 +607,13 @@ pub fn agent(timeout: Duration) -> ureq::Agent {
 
 /// POST with JSON, the server's error text on a 4xx or 5xx.
 pub fn post_json(http: &ureq::Agent, url: &str, auth: Option<(&str, &str)>, body: &Value) -> Result<Value, String> {
-    let mut req = http.post(url).header("User-Agent", "AUBLstHub");
+    let mut req = http.post(url).header("User-Agent", "AUBLstHub").header("Accept-Encoding", "gzip");
     if let Some((name, value)) = auth {
         req = req.header(name, value);
     }
-    let mut res = req.send_json(body).map_err(|e| format!("{url}: {e}"))?;
+    let res = req.send_json(body).map_err(|e| format!("{url}: {e}"))?;
     let status = res.status().as_u16();
-    let value: Value = res.body_mut().with_config().limit(64 << 20).read_json().unwrap_or(Value::Null);
+    let value: Value = serde_json::from_reader(io::BufReader::new(unpacked(res, &Loaded::default()).take(64 << 20))).unwrap_or(Value::Null);
     if status >= 400 {
         return Err(value["error"].as_str().map_or_else(|| format!("Server antwortet {status}"), str::to_string));
     }
@@ -625,6 +632,8 @@ pub struct Channel {
     pub base_label: String,
     pub published_at: String,
     pub download_bytes: u64,
+    /// What it loads without the AUBMP; None while the mod needs it.
+    pub standalone_bytes: Option<u64>,
     /// Every published version, newest first; empty from a server before 2026-11-29.
     pub versions: Vec<String>,
     /// The last few versions with their notes, newest first; at least the current one.
@@ -778,6 +787,7 @@ pub fn parse_catalog(v: &Value) -> Catalog {
                 base_label: text(&ver["base_label"]),
                 published_at: text(&ver["published_at"]),
                 download_bytes: ver["download_bytes"].as_u64().unwrap_or(0),
+                standalone_bytes: ver["standalone_bytes"].as_u64(),
                 versions: c["versions"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect(),
                 history,
             });
@@ -834,6 +844,35 @@ pub fn current_verdict(check: LoginCheck, sent_with: Option<&str>, current: Opti
 /// The phase counted in files, all others count bytes.
 pub const CHECKING: &str = "Dateien prüfen";
 const LOADING: &str = "Herunterladen";
+const UNPACKING: &str = "Herunterladen und entpacken";
+
+/// What came over the line, packed or not; the files on the disk are counted apart.
+#[derive(Default)]
+struct Loaded {
+    bytes: Cell<u64>,
+    packed: Cell<bool>,
+}
+
+struct Counting<'a, R>(R, &'a Loaded);
+
+impl<R: Read> Read for Counting<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.bytes.set(self.1.bytes.get() + n as u64);
+        Ok(n)
+    }
+}
+
+/// The body, unpacked if the server sent it with gzip.
+fn unpacked(res: ureq::http::Response<ureq::Body>, loaded: &Loaded) -> Box<dyn Read + '_> {
+    let packed = res.headers().get("content-encoding").is_some_and(|e| e == "gzip");
+    let body = Counting(res.into_body().into_reader(), loaded);
+    if packed {
+        loaded.packed.set(true);
+        return Box::new(flate2::read::MultiGzDecoder::new(body));
+    }
+    Box::new(body)
+}
 
 /// Progress of an install or repair, read by the submod's page.
 #[derive(Clone, Debug, Default)]
@@ -841,6 +880,8 @@ pub struct Job {
     pub phase: String,
     pub done: u64,
     pub total: u64,
+    /// Bytes over the line, only while the server packs the files.
+    pub loaded: Option<u64>,
     pub result: Option<Result<String, String>>,
 }
 
@@ -848,8 +889,8 @@ pub struct Job {
 const DOWNLOADS: [&str; 2] = ["https://download.elbmp.de/", "https://dl.aublst.de/"];
 
 /// Asks the first address, and the second for the rest of the job once that one fails.
-fn fetch_http<'a>(http: &'a ureq::Agent, [first, second]: [&'a str; 2]) -> impl FnMut(&Entry, &mut dyn Write) -> Result<(), String> + 'a {
-    let get = |url: &str| http.get(url).config().timeout_connect(Some(Duration::from_secs(10))).build().header("User-Agent", "AUBLstHub").call();
+fn fetch_http<'a>(http: &'a ureq::Agent, [first, second]: [&'a str; 2], loaded: &'a Loaded) -> impl FnMut(&Entry, &mut dyn Write) -> Result<(), String> + 'a {
+    let get = |url: &str| http.get(url).config().timeout_connect(Some(Duration::from_secs(10))).build().header("User-Agent", "AUBLstHub").header("Accept-Encoding", "gzip").call();
     let mut first_works = true;
     move |entry, out| {
         let url = entry.url.as_deref().unwrap_or_default();
@@ -869,13 +910,18 @@ fn fetch_http<'a>(http: &'a ureq::Agent, [first, second]: [&'a str; 2]) -> impl 
             403 => return Err("Der Download-Link ist abgelaufen. Bitte noch einmal starten.".into()),
             s => return Err(format!("{}: Server antwortet {s}", entry.path)),
         }
-        io::copy(&mut res.into_body().into_reader(), out).map(drop).map_err(|e| format!("{}: {e}", entry.path))
+        io::copy(&mut unpacked(res, loaded), out).map(drop).map_err(|e| format!("{}: {e}", entry.path))
     }
 }
 
+/// Every file of a published version, also of one that isn't the channel's newest.
+pub fn fetch_manifest(http: &ureq::Agent, server: &str, codes: &[String], mod_id: &str, version: &str, login: Option<&str>) -> Result<Manifest, String> {
+    let url = format!("{server}/mods/{mod_id}/versions/{version}/manifest");
+    parse_manifest(&post_json(http, &url, None, &with_login(json!({ "codes": codes }), login))?)
+}
+
 fn load_manifest(http: &ureq::Agent, server: &str, codes: &[String], channel: &Channel, login: Option<&str>) -> Result<Manifest, String> {
-    let url = format!("{server}/mods/{}/versions/{}/manifest", channel.mod_id, channel.version);
-    let manifest = parse_manifest(&post_json(http, &url, None, &with_login(json!({ "codes": codes }), login))?)?;
+    let manifest = fetch_manifest(http, server, codes, &channel.mod_id, &channel.version, login)?;
     if manifest.folder != channel.folder {
         return Err("Das Manifest nennt einen anderen Mod-Ordner als der Katalog".into());
     }
@@ -889,6 +935,15 @@ pub fn count_download(server: &str, codes: &[String], channel: &Channel, mods_di
     let size = download_size(&manifest, mods_dir, &mut cache);
     let _ = cache.save();
     Ok(size)
+}
+
+/// Tells the server that a version was installed, for its daily count.
+fn report_install(server: &str, codes: &[String], channel: &Channel, old: &str, login: Option<&str>) {
+    let url = format!("{server}/mods/{}/versions/{}/installed", channel.mod_id, channel.version);
+    let body = json!({ "kind": if old.is_empty() { "new" } else { "update" }, "channel": channel.name, "codes": codes });
+    if let Err(e) = post_json(&agent(Duration::from_secs(10)), &url, None, &with_login(body, login)) {
+        crate::adapter::log_error(&format!("Installation nicht gezählt: {e}"));
+    }
 }
 
 /// Install, update or repair (`trust` off) in a worker thread; `job` carries the progress.
@@ -913,22 +968,31 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
         let plan = plan(&manifest, &mods_dir, &mut cache, trust, &checked);
         let _ = cache.save();
         let plan = plan?;
-        let mut fetch = fetch_http(&http, DOWNLOADS);
+        let loaded = Loaded::default();
+        let mut fetch = fetch_http(&http, DOWNLOADS, &loaded);
         let copying = format!("Aus {} kopieren", manifest.base_folder);
-        let step = |origin, done, total| set(if origin == Origin::Base { &copying } else { LOADING }, done, total);
+        let step = |origin, done, total| {
+            let packed = origin == Origin::Mod && loaded.packed.get();
+            set(if origin == Origin::Base { &copying } else if packed { UNPACKING } else { LOADING }, done, total);
+            job.lock().unwrap().loaded = packed.then(|| loaded.bytes.get());
+        };
         let result = apply(&manifest, &plan, &game_dir, &old, &mut cache, &mut fetch, &step);
         let _ = cache.save();
         result?;
+        if old != manifest.version {
+            report_install(&server, &codes, &channel, &old, login.as_deref());
+        }
         let done = if plan.is_empty() && trust {
             format!("{} {} ist schon aktuell", channel.mod_name, manifest.version)
         } else if plan.is_empty() {
             format!("{} {} geprüft, alles in Ordnung", channel.mod_name, manifest.version)
         } else {
             format!(
-                "{} {} installiert. Dateien: {} geladen, {} aus {} kopiert, {} entfernt",
+                "{} {} installiert. Dateien: {} geladen{}, {} aus {} kopiert, {} entfernt",
                 channel.mod_name,
                 manifest.version,
                 plan.download.len(),
+                if loaded.packed.get() { format!(" ({} statt {})", size_text(loaded.bytes.get()), size_text(plan.download_bytes())) } else { String::new() },
                 plan.copy.len(),
                 manifest.base_folder,
                 plan.delete.len()
@@ -945,17 +1009,19 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
 #[cfg(test)]
 mod tests {
     /// Serves one answer to every request and counts them.
-    fn host(kind: &'static str, body: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    fn host(kind: &'static str, body: impl Into<Vec<u8>>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (address, asked) = (format!("http://{}/", listener.local_addr().unwrap()), std::sync::Arc::<std::sync::atomic::AtomicUsize>::default());
+        let body = body.into();
         let count = asked.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let _ = stream.read(&mut [0; 2048]);
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(&body);
             }
         });
         (address, asked)
@@ -966,7 +1032,8 @@ mod tests {
         use std::sync::atomic::Ordering::SeqCst;
         let http = super::agent(std::time::Duration::from_secs(5));
         let load = |first: &str, second: &str| {
-            let mut fetch = super::fetch_http(&http, [first, second]);
+            let loaded = super::Loaded::default();
+            let mut fetch = super::fetch_http(&http, [first, second], &loaded);
             let entry = super::Entry { path: "a".into(), size: 5, sha256: String::new(), origin: super::Origin::Mod, url: Some(format!("{second}ab?e=1&s=2")) };
             let mut out = Vec::new();
             (0..2).for_each(|_| fetch(&entry, &mut out).unwrap());
@@ -981,6 +1048,21 @@ mod tests {
         assert_eq!((parked_asked.load(SeqCst), old_asked.load(SeqCst)), (1, 2), "the first address is asked once");
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         assert_eq!(load(&format!("http://{closed}/"), &old), "alt..alt..");
+    }
+
+    #[test]
+    fn a_packed_file_arrives_unpacked_and_counts_what_was_sent() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&[b'v'; 5000]).unwrap();
+        let sent = gz.finish().unwrap();
+        let (address, _) = host("application/octet-stream\r\nContent-Encoding: gzip", sent.clone());
+        let (loaded, http) = (super::Loaded::default(), super::agent(std::time::Duration::from_secs(5)));
+        let entry = super::Entry { path: "a".into(), size: 5000, sha256: String::new(), origin: super::Origin::Mod, url: Some(address.clone()) };
+        let mut out = Vec::new();
+        super::fetch_http(&http, [&address, "http://unused/"], &loaded)(&entry, &mut out).unwrap();
+        assert_eq!(out, [b'v'; 5000]);
+        assert_eq!((loaded.packed.get(), loaded.bytes.get()), (true, sent.len() as u64));
     }
 
     #[test]
@@ -1219,6 +1301,34 @@ mod tests {
         assert_eq!(read(&sub, "Units/rtw.e4p").as_deref(), Some("rtw alt"));
         assert!(walk(&sub).iter().all(|f| !f.ends_with(TEMP_SUFFIX)));
         assert_eq!(installed(&sub), None);
+        fs::remove_dir_all(&game).unwrap();
+    }
+
+    #[test]
+    fn without_the_aubmp_its_files_are_downloaded_if_the_server_has_them() {
+        let game = temp("alone");
+        let mods = game.join("Mods");
+        fs::create_dir_all(&mods).unwrap();
+        let mut list = vec![file("Maps/karte.e4m", "karte", "base"), file("Units/rtw.e4p", "rtw alt", "base"), file("neu.txt", "neu", "mod")];
+        let mut cache = HashCache::load(game.join("cache.json"));
+        let m = parse_manifest(&manifest(list.clone())).unwrap();
+        let error = plan(&m, &mods, &mut cache, true, &|_, _| {}).unwrap_err();
+        assert!(error.contains("AUBMP fehlt im Ordner Mods"), "{error}");
+
+        for f in &mut list {
+            f["url"] = json!("https://dl/x");
+        }
+        let m = parse_manifest(&manifest(list)).unwrap();
+        let all = plan(&m, &mods, &mut cache, true, &|_, _| {}).unwrap();
+        assert_eq!((all.download.len(), all.copy.len()), (3, 0));
+        assert_eq!(download_size(&m, &mods, &mut cache), all.download_bytes());
+
+        // One file fits, one is off: the AUBMP comes first, only the rest is loaded.
+        put(&mods.join("AUBMP"), "Maps/karte.e4m", "karte");
+        put(&mods.join("AUBMP"), "Units/rtw.e4p", "rtw anders");
+        let mixed = plan(&m, &mods, &mut cache, true, &|_, _| {}).unwrap();
+        assert_eq!(mixed.copy.iter().map(|(_, e)| e.path.as_str()).collect::<Vec<_>>(), ["Maps/karte.e4m"]);
+        assert_eq!(mixed.download.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["Units/rtw.e4p", "neu.txt"]);
         fs::remove_dir_all(&game).unwrap();
     }
 

@@ -2,6 +2,15 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.5
+
+### Verbessert
+- Der Server schickt die Dateien einer Mod jetzt gepackt. Beim Installieren zeigt der Hub, wie viel davon entpackt ist und wie viel er wirklich geladen hat. Elbstadt 0.6.0 braucht so etwa 300 statt 800 MB.
+- Fehlt AUBMP oder passen einzelne Dateien daraus nicht, lädt der Hub sie mit herunter, sofern die Version das erlaubt. Liegt AUBMP im Ordner Mods, nimmt er weiter dessen Dateien.
+- Nach einer Installation oder einem Update meldet der Hub dem Server, welche Version es war. Gezählt wird nur je Tag, ohne Namen und ohne Kennung.
+- Beim Veröffentlichen setzt der Hub die Versionsnummer in den Namen der Mod ein und schaltet den Entwickler-Schalter von Elbstadt aus. Der eigene Arbeitsordner bleibt, wie er ist.
+- Beim Veröffentlichen steht neben dem Vergleich mit AUBMP, was sich seit der letzten Version geändert hat.
+
 ## 2.16.4
 
 ### Neu

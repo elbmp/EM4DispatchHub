@@ -272,6 +272,10 @@ impl AdapterApp {
         std::thread::spawn(move || mods::run(mods::server(), codes, channel, game_dir, cache, trust, login, slot));
     }
 
+    fn base_missing(&self, channel: &Channel) -> bool {
+        !self.mods_dir().join(&channel.base_folder).is_dir()
+    }
+
     /// Why installing is not possible right now, if it isn't.
     fn submod_lock(&self, channel: &Channel) -> Option<String> {
         if self.session.is_some() {
@@ -280,7 +284,7 @@ impl AdapterApp {
             Some("Erst das Spiel beenden.".into())
         } else if !matches!(self.game_dir_state, Pick::Ok) {
             Some("Erst den Spielordner auf der Seite Spiel wählen.".into())
-        } else if !self.mods_dir().join(&channel.base_folder).is_dir() {
+        } else if channel.standalone_bytes.is_none() && self.base_missing(channel) {
             Some(format!("Erst {} {} installieren, es fehlt im Ordner Mods.", channel.base_folder, channel.base_label))
         } else {
             None
@@ -347,6 +351,9 @@ impl AdapterApp {
             (_, Some(Ok(text)), _) => Some((icon::GOOD, theme::GOOD_TEXT, text.clone())),
             (_, Some(Err(text)), _) => Some((icon::BAD, theme::BAD_TEXT, text.clone())),
             (.., Some(text)) if update => Some((icon::WARN, theme::WARN_TEXT, text.clone())),
+            _ if update && self.base_missing(channel) => {
+                Some((icon::INFO, theme::TEXT, format!("{} fehlt hier, der Hub lädt die nötigen Dateien mit.", channel.base_folder)))
+            }
             _ => None,
         };
         let extra = if note.is_some() || running.is_some() { 44.0 } else { 0.0 };
@@ -369,7 +376,10 @@ impl AdapterApp {
                 let numbers = match j.phase.as_str() {
                     _ if j.total == 0 => String::new(),
                     mods::CHECKING => format!("{} von {}", j.done, j.total),
-                    _ => mods::size_progress(j.done, j.total),
+                    _ => match j.loaded {
+                        Some(loaded) => format!("{} entpackt, {} geladen", mods::size_progress(j.done, j.total), mods::size_text(loaded)),
+                        None => mods::size_progress(j.done, j.total),
+                    },
                 };
                 let share = (j.total > 0).then(|| j.done as f32 / j.total as f32);
                 theme::progress(ui, inner.width().min(560.0), share, &j.phase, &numbers);
@@ -442,8 +452,8 @@ impl AdapterApp {
     fn version_line(&self, ui: &mut Ui, channel: &Channel, installed: Option<&mods::Installed>, size: Option<u64>) {
         let size = match size {
             Some(0) => "nichts herunterzuladen".into(),
-            Some(bytes) => format!("{} Download", mods::size_text(bytes)),
-            None => format!("etwa {} Download", mods::size_text(channel.download_bytes)),
+            // The server packs the files, by how much shows only while loading.
+            _ => format!("bis zu {} Download", mods::size_text(size.unwrap_or(channel.standalone_bytes.filter(|_| self.base_missing(channel)).unwrap_or(channel.download_bytes)))),
         };
         let (version, state, color, more) = match installed {
             None => (&channel.version, "Nicht installiert".to_string(), theme::TEXT, size),
