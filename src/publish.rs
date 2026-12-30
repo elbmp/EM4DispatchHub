@@ -19,7 +19,7 @@ use crate::{adapter, cred, read_setting, theme, with_icon, write_setting};
 /// Players' saves and the dispatch config with their own server_path stay theirs.
 const KEEP: &[&str] = &["Save/**", "4_LST/*.cfg"];
 const CRED_TARGET: &str = "AUBLst Hub/Betreiberschluessel";
-/// The Elbstadt developer switch; a release with it on shows debug commands to players.
+/// The Elbstadt developer switch ORGL_DEV; on, players would see debug commands.
 const DEV_FLAG_FILE: &str = "Scripts/Game/Command/FOXBFEINIT.script";
 
 #[derive(Debug, Default)]
@@ -37,8 +37,15 @@ pub struct Delta {
 }
 
 impl Delta {
-    pub fn upload_bytes(&self) -> u64 {
-        self.upload.iter().map(|u| u.1).sum()
+    /// The files to upload; `standalone` adds the AUBMP's, so players can do without it.
+    fn uploads(&self, standalone: bool) -> Vec<(String, u64, String)> {
+        let mut list = self.upload.clone();
+        if standalone {
+            let mut seen: std::collections::HashSet<&str> = self.upload.iter().map(|u| u.2.as_str()).collect();
+            let base = self.files.iter().filter(|f| f.origin == Origin::Base && seen.insert(&f.sha256));
+            list.extend(base.map(|f| (f.path.clone(), f.size, f.sha256.clone())));
+        }
+        list
     }
 }
 
@@ -116,23 +123,29 @@ fn info_name(text: &str) -> Option<(usize, &str)> {
     Some((start, &text[start..start + text[start..].find('"')?]))
 }
 
-/// The mod name in e4mod.info as it is and as players get it, without "WIP".
-fn release_name(mod_dir: &Path) -> Option<(String, String)> {
+/// The mod name in e4mod.info.
+fn mod_info_name(mod_dir: &Path) -> Option<String> {
     let text = crate::gamecfg::decode(&fs::read(mod_dir.join("e4mod.info")).ok()?).ok()?;
-    let (_, name) = info_name(&text)?;
-    Some((name.to_string(), without_wip(name)))
+    info_name(&text).map(|(_, name)| name.to_string())
 }
 
-/// e4mod.info with "WIP" taken out of the name, in the file's own encoding; None when
-/// there is nothing to take out.
-fn release_info(bytes: &[u8]) -> Option<Vec<u8>> {
+/// The name as players get it: without "WIP", and a number in it is the published one.
+fn release_name(name: &str, version: &str) -> String {
+    let name = without_wip(name);
+    match name_version(&name) {
+        Some(old) if !version.is_empty() => {
+            let at = old.as_ptr() as usize - name.as_ptr() as usize;
+            format!("{}{version}{}", &name[..at], &name[at + old.len()..])
+        }
+        _ => name,
+    }
+}
+
+/// e4mod.info with the release name, in the file's own encoding.
+fn release_info(bytes: &[u8], version: &str) -> Option<Vec<u8>> {
     let text = crate::gamecfg::decode(bytes).ok()?;
     let (start, name) = info_name(&text)?;
-    let release = without_wip(name);
-    if release == name {
-        return None;
-    }
-    let text = format!("{}{release}{}", &text[..start], &text[start + name.len()..]);
+    let text = format!("{}{}{}", &text[..start], release_name(name, version), &text[start + name.len()..]);
     Some(match bytes {
         [0xFF, 0xFE, ..] => [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect(),
         [0xEF, 0xBB, 0xBF, ..] => [0xEF, 0xBB, 0xBF].into_iter().chain(text.bytes()).collect(),
@@ -140,25 +153,57 @@ fn release_info(bytes: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
-/// Ships e4mod.info without "WIP" from a copy at `copy`; the author's folder stays as it is.
-fn ship_release_info(d: &mut Delta, mod_dir: &Path, copy: &Path, cache: &mut HashCache) -> std::io::Result<()> {
-    let Some(f) = d.files.iter_mut().find(|f| f.path.eq_ignore_ascii_case("e4mod.info")) else { return Ok(()) };
-    let Some(bytes) = release_info(&fs::read(mod_dir.join(&f.path))?) else { return Ok(()) };
-    fs::write(copy, &bytes)?;
-    let old = std::mem::replace(&mut f.sha256, cache.hash(copy, false)?);
-    (f.size, f.origin) = (bytes.len() as u64, Origin::Mod);
-    let (path, size, sha) = (f.path.clone(), f.size, f.sha256.clone());
-    // The upload list holds one path per hash: another file with the old bytes takes the entry over.
-    let twin = d.files.iter().find(|o| o.sha256 == old && o.origin == Origin::Mod).map(|o| o.path.clone());
-    if let Some(entry) = d.upload.iter_mut().find(|u| u.0.eq_ignore_ascii_case(&path)) {
-        match twin {
-            Some(other) => entry.0 = other,
-            None => entry.0.clear(),
+/// Where the developer switch says "true" in a script, a comment doesn't count. Bytes, the
+/// scripts are not UTF-8 throughout.
+fn dev_switch(script: &[u8]) -> Option<std::ops::Range<usize>> {
+    let mut start = 0;
+    for line in script.split_inclusive(|b| *b == b'\n') {
+        let code = &line[..line.windows(2).position(|w| w == b"//").unwrap_or(line.len())];
+        let squeezed: Vec<u8> = code.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect();
+        if squeezed.windows(13).any(|w| w == b"ORGL_DEV=true") {
+            let name = code.windows(8).position(|w| w == b"ORGL_DEV")?;
+            let at = start + name + code[name..].windows(4).position(|w| w == b"true")?;
+            return Some(at..at + 4);
+        }
+        start += line.len();
+    }
+    None
+}
+
+fn without_dev_switch(script: &[u8]) -> Option<Vec<u8>> {
+    let at = dev_switch(script)?;
+    Some([&script[..at.start], b"false", &script[at.end..]].concat())
+}
+
+/// What players get differs from the working copy in a few files. They go up from copies
+/// named `copy` plus a number; the author's folder stays as it is.
+fn ship_release(d: &mut Delta, mod_dir: &Path, copy: &Path, version: &str, cache: &mut HashCache) -> std::io::Result<()> {
+    let changes: [(&str, &dyn Fn(&[u8]) -> Option<Vec<u8>>); 2] = [("e4mod.info", &|b| release_info(b, version)), (DEV_FLAG_FILE, &without_dev_switch)];
+    for (i, (path, change)) in changes.into_iter().enumerate() {
+        let Some(file) = d.files.iter().find(|f| f.path.eq_ignore_ascii_case(path)).map(|f| f.path.clone()) else { continue };
+        let bytes = fs::read(file.split('/').fold(mod_dir.to_path_buf(), |p, part| p.join(part)))?;
+        if let Some(changed) = change(&bytes).filter(|changed| *changed != bytes) {
+            ship_copy(d, &file, &changed, &PathBuf::from(format!("{} {i}", copy.display())), cache)?;
         }
     }
+    Ok(())
+}
+
+/// Ships `path` with `bytes` instead of what lies in the mod folder.
+fn ship_copy(d: &mut Delta, path: &str, bytes: &[u8], copy: &Path, cache: &mut HashCache) -> std::io::Result<()> {
+    let Some(f) = d.files.iter_mut().find(|f| f.path == path) else { return Ok(()) };
+    fs::write(copy, bytes)?;
+    let old = std::mem::replace(&mut f.sha256, cache.hash(copy, false)?);
+    (f.size, f.origin) = (bytes.len() as u64, Origin::Mod);
+    let (size, sha) = (f.size, f.sha256.clone());
+    // The upload list holds one path per hash: another file with the old bytes takes the entry over.
+    let twin = d.files.iter().find(|o| o.sha256 == old && o.origin == Origin::Mod).map(|o| o.path.clone());
+    if let Some(entry) = d.upload.iter_mut().find(|u| u.0 == path) {
+        entry.0 = twin.unwrap_or_default();
+    }
     d.upload.retain(|u| !u.0.is_empty());
-    d.upload.push((path.clone(), size, sha));
-    d.sources.insert(path, copy.to_path_buf());
+    d.upload.push((path.to_string(), size, sha));
+    d.sources.insert(path.to_string(), copy.to_path_buf());
     Ok(())
 }
 
@@ -169,11 +214,7 @@ fn name_version(name: &str) -> Option<&str> {
 
 fn dev_flag_on(mod_dir: &Path) -> bool {
     let path = DEV_FLAG_FILE.split('/').fold(mod_dir.to_path_buf(), |p, part| p.join(part));
-    let text = fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    text.lines().any(|line| {
-        let code = line.split("//").next().unwrap_or_default();
-        code.chars().filter(|c| !c.is_whitespace()).collect::<String>().contains("ORGL_DEV=true")
-    })
+    fs::read(path).is_ok_and(|b| dev_switch(&b).is_some())
 }
 
 /// The same dispatch centre under Elbstadt's own address.
@@ -423,8 +464,8 @@ struct Checks {
     game_running: bool,
     configs: usize,
     foreign_configs: Vec<String>,
-    /// (in e4mod.info, for players)
-    name: Option<(String, String)>,
+    /// In e4mod.info.
+    name: Option<String>,
     dev_flag: bool,
     /// The base folder exists and holds files; an empty base would upload the whole mod.
     base_ok: bool,
@@ -461,9 +502,10 @@ pub struct Page {
     notes: String,
     preview: bool,
     draft: bool,
+    /// Uploads the AUBMP's files too, see `Delta::uploads`.
+    standalone: bool,
     confirm: bool,
     checks: Checks,
-    dev_flag_ok: bool,
     comparing: Slot<Delta>,
     counting: Arc<Mutex<(usize, usize)>>,
     delta: Option<Result<Delta, String>>,
@@ -501,9 +543,9 @@ impl Page {
             notes: String::new(),
             preview: false,
             draft: false,
+            standalone: read_setting("PublishStandalone", "") == "1",
             confirm: false,
             checks: Checks::default(),
-            dev_flag_ok: false,
             comparing: Arc::default(),
             counting: Arc::default(),
             delta: None,
@@ -620,7 +662,7 @@ impl Page {
         let (configs, foreign_configs) = foreign_configs(&mod_dir, host_of(&mods::server()));
         let base_ok = fs::read_dir(&base_dir).is_ok_and(|mut d| d.next().is_some());
         let game_running = self.checks.game_running;
-        self.checks = Checks { game_running, configs, foreign_configs, name: release_name(&mod_dir), dev_flag: dev_flag_on(&mod_dir), base_ok };
+        self.checks = Checks { game_running, configs, foreign_configs, name: mod_info_name(&mod_dir), dev_flag: dev_flag_on(&mod_dir), base_ok };
         self.suggest();
         self.delta = None;
         // Fresh slots: a run for the folder picked before writes into one nobody reads any more.
@@ -629,14 +671,14 @@ impl Page {
             self.queued = false;
             return;
         }
-        let (slot, counting) = (self.comparing.clone(), self.counting.clone());
+        let (slot, counting, version) = (self.comparing.clone(), self.counting.clone(), self.version.trim().to_string());
         std::thread::spawn(move || {
             let mut cache = HashCache::load(adapter::beside_exe("hashcache.json"));
             static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let copy = std::env::temp_dir().join(format!("AUBLst Publish {} {run} e4mod.info", std::process::id()));
+            let copy = std::env::temp_dir().join(format!("AUBLst Publish {} {run}", std::process::id()));
             let result = delta(&mod_dir, &base_dir, &mut cache, &|i, n| *counting.lock().unwrap() = (i, n))
-                .and_then(|mut d| ship_release_info(&mut d, &mod_dir, &copy, &mut cache).map(|()| d))
+                .and_then(|mut d| ship_release(&mut d, &mod_dir, &copy, &version, &mut cache).map(|()| d))
                 .map_err(|e| e.to_string());
             let _ = cache.save();
             *slot.lock().unwrap() = Some(result);
@@ -684,7 +726,7 @@ impl Page {
         let all = mod_versions(self.releases(), id);
         let channels = self.channels();
         if self.version == self.suggested {
-            let named = self.checks.name.as_ref().and_then(|(_, release)| name_version(release));
+            let named = self.checks.name.as_deref().and_then(name_version);
             self.suggested = suggested_version(named, &all);
             self.version = self.suggested.clone();
         }
@@ -712,12 +754,14 @@ impl Page {
         check(!c.game_running, if c.game_running { "Emergency 4 läuft noch, bitte schließen" } else { "Emergency 4 ist geschlossen" }.into(), String::new());
         match &c.name {
             None => check(false, format!("In {} fehlt e4mod.info oder sie lässt sich nicht lesen", self.folder), String::new()),
-            Some((_, release)) if release.to_lowercase().contains("wip") => {
-                check(false, format!("Name im Spiel enthält noch WIP: {release}"), "Der Hub nimmt nur ein freistehendes WIP heraus, bitte e4mod.info anpassen.".into());
-            }
-            Some((file, release)) => {
-                let detail = if file == release { String::new() } else { "Das WIP nimmt der Hub beim Hochladen heraus.".into() };
-                check(true, format!("Name im Spiel: {release}"), detail);
+            Some(file) => {
+                let release = release_name(file, self.version.trim());
+                if release.to_lowercase().contains("wip") {
+                    check(false, format!("Name im Spiel enthält noch WIP: {release}"), "Der Hub nimmt nur ein freistehendes WIP heraus, bitte e4mod.info anpassen.".into());
+                } else {
+                    let detail = if *file == release { String::new() } else { format!("In deinem Ordner bleibt {file}.") };
+                    check(true, format!("Name im Spiel: {release}"), detail);
+                }
             }
         }
         if c.configs > 0 {
@@ -728,7 +772,7 @@ impl Page {
             check(ok, if ok { "Leitstellen-Config zeigt auf die Leitstelle".into() } else { format!("Leitstellen-Config zeigt nicht auf {host} oder {ELBSTADT_HOST}") }, foreign);
         }
         if c.dev_flag {
-            check(self.dev_flag_ok, "Entwickler-Schalter ist an: ORGL_DEV = true".into(), DEV_FLAG_FILE.into());
+            check(true, "Entwickler-Schalter geht beim Hochladen aus".into(), "In deinem Ordner bleibt ORGL_DEV = true.".into());
         }
         let target = self.target.trim();
         if !mods::folder_name(target) || target.eq_ignore_ascii_case(&self.base_folder) {
@@ -794,7 +838,7 @@ impl Page {
             sources: d.sources.clone(),
             draft: self.draft,
         };
-        let files = d.upload.clone();
+        let files = d.uploads(self.standalone);
         for (name, value) in [
             ("PublishFolder", &self.folder),
             ("PublishTarget", &self.target),
@@ -805,6 +849,7 @@ impl Page {
         ] {
             write_setting(name, value);
         }
+        write_setting("PublishStandalone", if self.standalone { "1" } else { "" });
         self.busy = true;
         self.status = Arc::default();
         let status = self.status.clone();
@@ -911,13 +956,14 @@ impl Page {
                 folders(ui, "base", width, &mut self.base_folder, &self.folders);
                 ui.end_row();
             });
+            ui.checkbox(&mut self.standalone, format!("Dateien aus {} mit hochladen", self.base_folder)).on_hover_cursor(egui::CursorIcon::PointingHand);
+            small(ui, &format!("Damit geht die Mod auch ohne {}, sobald du es in der Verwaltung erlaubst. Der Server behält die Dateien, nur beim ersten Mal dauert es lange.", self.base_folder));
         }).header_response.on_hover_cursor(egui::CursorIcon::PointingHand);
         if self.mod_id != mod_id {
             self.suggest();
         }
         if self.folder != before.0 {
             self.target = default_target(&self.folder);
-            self.dev_flag_ok = false;
         }
         if (&self.folder, &self.base_folder) != (&before.0, &before.1) {
             self.refresh();
@@ -953,9 +999,6 @@ impl Page {
                     }
                 });
             });
-        }
-        if self.checks.dev_flag {
-            ui.checkbox(&mut self.dev_flag_ok, "Absichtlich so veröffentlichen").on_hover_cursor(egui::CursorIcon::PointingHand);
         }
         ui.separator();
         let since = self.since_last();
@@ -1016,12 +1059,7 @@ impl Page {
             Some(_) => {
                 note(ui, format!("Version {version} gibt es schon."), theme::BAD_TEXT);
             }
-            None => {
-                let named = self.checks.name.as_ref().and_then(|(_, release)| name_version(release));
-                if let Some(named) = named.filter(|named| *named != version && !version.is_empty()) {
-                    note(ui, format!("Im Spiel steht V{named}, so heißt es in e4mod.info."), theme::WARN_TEXT);
-                }
-            }
+            None => {}
         }
     }
 
@@ -1114,7 +1152,8 @@ impl Page {
     fn size(&self) -> String {
         match &self.delta {
             Some(Ok(d)) => {
-                format!("{} eigene Dateien, höchstens {}", d.upload.len(), mods::size_text(d.upload_bytes()))
+                let files = d.uploads(self.standalone);
+                format!("{} {}Dateien, höchstens {}", files.len(), if self.standalone { "" } else { "eigene " }, mods::size_text(files.iter().map(|f| f.1).sum()))
             }
             _ => String::new(),
         }
@@ -1234,7 +1273,7 @@ mod tests {
             { "version": "1.0", "status": "published" }, { "version": "1.1", "status": "draft" },
         ]}]});
         let mut page = Page::new(false);
-        page.checks = Checks { name: Some(("Sub V1.1 WIP".into(), "Sub V1.1".into())), base_ok: true, ..Default::default() };
+        page.checks = Checks { name: Some("Sub V1.1 WIP".into()), base_ok: true, ..Default::default() };
         (page.folder, page.target, page.base_folder, page.base_label) = ("Sub WIP".into(), "Sub".into(), "AUBMP".into(), "1.1".into());
         (page.mod_id, page.channel, page.version, page.delta) = ("Sub".into(), "Stabil".into(), "1.1".into(), Some(Ok(Delta::default())));
         assert!(page.blocked().is_some(), "no rights");
@@ -1249,9 +1288,7 @@ mod tests {
         assert!(page.blocked().is_some_and(|w| w.contains("Emergency 4")));
         page.checks.game_running = false;
         page.checks.dev_flag = true;
-        assert!(page.blocked().is_some());
-        page.dev_flag_ok = true;
-        assert_eq!(page.blocked(), None, "on purpose");
+        assert_eq!(page.blocked(), None, "the hub turns it off");
         page.target = "AUBMP".into();
         assert!(page.blocked().is_some(), "would overwrite the base");
         page.target = "Sub".into();
@@ -1273,11 +1310,12 @@ mod tests {
             fs::write(root.join("e4mod.info"), bytes).unwrap();
         };
         info("Elbstadt V0.4.1 WIP");
-        assert_eq!(release_name(&root), Some(("Elbstadt V0.4.1 WIP".into(), "Elbstadt V0.4.1".into())));
+        assert_eq!(mod_info_name(&root).as_deref(), Some("Elbstadt V0.4.1 WIP"));
+        assert_eq!(release_name("Elbstadt V0.4.1 WIP", "0.5.0"), "Elbstadt V0.5.0");
+        assert_eq!(release_name("Elbstadt V0.4.1 WIP", ""), "Elbstadt V0.4.1", "no number typed yet");
+        assert_eq!(release_name("Wache Vier wip", "0.5.0"), "Wache Vier", "no number in the name, none put in");
         assert_eq!(name_version("Elbstadt V0.4.1"), Some("0.4.1"));
         assert_eq!(name_version("Wache Vier"), None);
-        info("Elbstadt V0.4.1");
-        assert_eq!(release_name(&root), Some(("Elbstadt V0.4.1".into(), "Elbstadt V0.4.1".into())));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1292,6 +1330,13 @@ mod tests {
         let original = utf16("<e4mod>\n    <mod name=\"Elbstadt V0.4.1 WIP\" author=\"hypax\"/>\n</e4mod>");
         fs::write(root.join("Sub/e4mod.info"), &original).unwrap();
         fs::write(root.join("Sub/a.txt"), "a").unwrap();
+        fs::write(root.join("Base/b.txt"), "aus der Basis").unwrap();
+        for copy in ["Sub/b.txt", "Sub/c.txt"] {
+            fs::write(root.join(copy), "aus der Basis").unwrap();
+        }
+        let script = b"// ORGL_DEV = true\r\nconst bool ORGL_DEV = true; // \xfc\r\nif (ORGL_DEV)\r\n";
+        fs::create_dir_all(root.join("Sub/Scripts/Game/Command")).unwrap();
+        fs::write(root.join("Sub").join(DEV_FLAG_FILE), script).unwrap();
         fs::create_dir_all(root.join("Sub/old")).unwrap();
         fs::write(root.join("Sub/old/e4mod.info"), &original).unwrap();
 
@@ -1299,11 +1344,12 @@ mod tests {
         let mut d = delta(&root.join("Sub"), &root.join("Base"), &mut cache, &|_, _| {}).unwrap();
         let before = d.upload.iter().find(|u| u.0 == "e4mod.info").unwrap().2.clone();
         let copy = root.join("release.info");
-        ship_release_info(&mut d, &root.join("Sub"), &copy, &mut cache).unwrap();
+        ship_release(&mut d, &root.join("Sub"), &copy, "0.5.0", &mut cache).unwrap();
+        let copy = root.join("release.info 0");
 
         assert_eq!(fs::read(root.join("Sub/e4mod.info")).unwrap(), original, "the author's file is untouched");
         let shipped = fs::read(&copy).unwrap();
-        assert_eq!(shipped, utf16("<e4mod>\n    <mod name=\"Elbstadt V0.4.1\" author=\"hypax\"/>\n</e4mod>"));
+        assert_eq!(shipped, utf16("<e4mod>\n    <mod name=\"Elbstadt V0.5.0\" author=\"hypax\"/>\n</e4mod>"));
         let up: Vec<_> = d.upload.iter().filter(|u| u.0 == "e4mod.info").collect();
         assert_eq!(up.len(), 1);
         assert_ne!(up[0].2, before);
@@ -1313,8 +1359,18 @@ mod tests {
         let entry = d.files.iter().find(|f| f.path == "e4mod.info").unwrap();
         assert_eq!((entry.sha256.as_str(), entry.size), (up[0].2.as_str(), up[0].1), "the manifest names the shipped bytes");
 
-        assert_eq!(release_info(b"<mod name=\"Fertig\"/>"), None, "nothing to take out, nothing to ship");
-        assert_eq!(release_info(b"<mod name=\"wip Test\"/>").as_deref(), Some(&b"<mod name=\"Test\"/>"[..]));
+        assert_eq!(fs::read(root.join("Sub").join(DEV_FLAG_FILE)).unwrap(), script, "the switch stays on for the author");
+        let shipped = fs::read(&d.sources[DEV_FLAG_FILE]).unwrap();
+        assert_eq!(shipped, b"// ORGL_DEV = true\r\nconst bool ORGL_DEV = false; // \xfc\r\nif (ORGL_DEV)\r\n");
+        assert_eq!(d.files.iter().find(|f| f.path == DEV_FLAG_FILE).unwrap().size, shipped.len() as u64);
+        assert!(d.upload.iter().any(|u| u.1 == script.len() as u64 + 1), "the changed script goes up");
+        assert!(!d.upload.iter().any(|u| u.1 == script.len() as u64), "the one with the switch on doesn't");
+
+        let paths = |standalone| d.uploads(standalone).into_iter().map(|u| u.0).collect::<Vec<_>>();
+        assert!(!paths(false).contains(&"b.txt".to_string()));
+        assert_eq!(paths(true).len(), paths(false).len() + 1, "one path per hash, also for the base");
+
+        assert_eq!(release_info(b"<mod name=\"wip Test\"/>", "1.0").as_deref(), Some(&b"<mod name=\"Test\"/>"[..]));
         fs::remove_dir_all(&root).unwrap();
     }
 

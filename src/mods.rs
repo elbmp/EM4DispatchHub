@@ -205,6 +205,7 @@ pub struct Entry {
     pub size: u64,
     pub sha256: String,
     pub origin: Origin,
+    /// On a base file: the server hands it out to players without the AUBMP.
     pub url: Option<String>,
 }
 
@@ -371,10 +372,14 @@ fn present(m: &Manifest, entry: &Entry, mod_dir: &Path, cache: &mut HashCache, t
     target.is_file() && (kept || cache.hash(&target, trust).is_ok_and(|h| h == entry.sha256))
 }
 
-/// What `plan` would download, without reading the base folder: its files cost no download.
+/// What `plan` would download, without reading the base folder: files lying there cost no download.
 pub fn download_size(m: &Manifest, mods_dir: &Path, cache: &mut HashCache) -> u64 {
     let dir = current_folder(mods_dir, &m.folder);
-    let own = m.files.iter().filter(|e| e.origin == Origin::Mod && !matches_any(LOCAL_ONLY, &e.path));
+    let base_dir = mods_dir.join(&m.base_folder);
+    let base_by_hash: HashMap<&str, &str> = m.base.iter().map(|e| (e.sha256.as_str(), e.path.as_str())).collect();
+    let in_base = |e: &Entry| base_by_hash.get(e.sha256.as_str()).is_some_and(|rel| join(&base_dir, rel).is_file());
+    let loads = |e: &&Entry| e.origin == Origin::Mod || e.url.is_some() && !in_base(e);
+    let own = m.files.iter().filter(|e| !matches_any(LOCAL_ONLY, &e.path)).filter(loads);
     own.filter(|e| !present(m, e, &dir, cache, true)).map(|e| e.size).sum()
 }
 
@@ -407,9 +412,6 @@ fn in_unit_of(bytes: u64, whole: u64) -> String {
 /// player's server (see `carry_server`).
 pub fn plan(m: &Manifest, mods_dir: &Path, cache: &mut HashCache, trust: bool, progress: &dyn Fn(usize, usize)) -> Result<Plan, String> {
     let (mod_dir, base_dir) = (mods_dir.join(&m.folder), mods_dir.join(&m.base_folder));
-    if !base_dir.is_dir() {
-        return Err(format!("{} fehlt im Ordner Mods. Nötig ist {} {}.", m.base_folder, m.base_folder, m.base_label));
-    }
     let base_by_hash: HashMap<&str, &str> = m.base.iter().map(|e| (e.sha256.as_str(), e.path.as_str())).collect();
     let mut plan = Plan::default();
     let mut base_wrong = Vec::new();
@@ -429,10 +431,14 @@ pub fn plan(m: &Manifest, mods_dir: &Path, cache: &mut HashCache, trust: bool, p
                 let source = base_by_hash.get(entry.sha256.as_str()).map(|rel| join(&base_dir, rel));
                 match source.filter(|s| cache.hash(s, trust).is_ok_and(|h| h == entry.sha256)) {
                     Some(source) => plan.copy.push((source, entry.clone())),
+                    None if entry.url.is_some() => plan.download.push(entry.clone()),
                     None => base_wrong.push(base_by_hash.get(entry.sha256.as_str()).copied().unwrap_or(&entry.path)),
                 }
             }
         }
+    }
+    if !base_wrong.is_empty() && !base_dir.is_dir() {
+        return Err(format!("{} fehlt im Ordner Mods. Nötig ist {} {}.", m.base_folder, m.base_folder, m.base_label));
     }
     if !base_wrong.is_empty() {
         // Players report the message as is, so it has to name the files.
@@ -626,6 +632,8 @@ pub struct Channel {
     pub base_label: String,
     pub published_at: String,
     pub download_bytes: u64,
+    /// What it loads without the AUBMP; None while the mod needs it.
+    pub standalone_bytes: Option<u64>,
     /// Every published version, newest first; empty from a server before 2026-11-29.
     pub versions: Vec<String>,
     /// The last few versions with their notes, newest first; at least the current one.
@@ -779,6 +787,7 @@ pub fn parse_catalog(v: &Value) -> Catalog {
                 base_label: text(&ver["base_label"]),
                 published_at: text(&ver["published_at"]),
                 download_bytes: ver["download_bytes"].as_u64().unwrap_or(0),
+                standalone_bytes: ver["standalone_bytes"].as_u64(),
                 versions: c["versions"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect(),
                 history,
             });
@@ -928,6 +937,15 @@ pub fn count_download(server: &str, codes: &[String], channel: &Channel, mods_di
     Ok(size)
 }
 
+/// Tells the server that a version was installed, for its daily count.
+fn report_install(server: &str, codes: &[String], channel: &Channel, old: &str, login: Option<&str>) {
+    let url = format!("{server}/mods/{}/versions/{}/installed", channel.mod_id, channel.version);
+    let body = json!({ "kind": if old.is_empty() { "new" } else { "update" }, "channel": channel.name, "codes": codes });
+    if let Err(e) = post_json(&agent(Duration::from_secs(10)), &url, None, &with_login(body, login)) {
+        crate::adapter::log_error(&format!("Installation nicht gezählt: {e}"));
+    }
+}
+
 /// Install, update or repair (`trust` off) in a worker thread; `job` carries the progress.
 pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathBuf, cache_file: PathBuf, trust: bool, login: Option<String>, job: Arc<Mutex<Job>>) {
     let set = |phase: &str, done: u64, total: u64| {
@@ -961,6 +979,9 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
         let result = apply(&manifest, &plan, &game_dir, &old, &mut cache, &mut fetch, &step);
         let _ = cache.save();
         result?;
+        if old != manifest.version {
+            report_install(&server, &codes, &channel, &old, login.as_deref());
+        }
         let done = if plan.is_empty() && trust {
             format!("{} {} ist schon aktuell", channel.mod_name, manifest.version)
         } else if plan.is_empty() {
@@ -1280,6 +1301,34 @@ mod tests {
         assert_eq!(read(&sub, "Units/rtw.e4p").as_deref(), Some("rtw alt"));
         assert!(walk(&sub).iter().all(|f| !f.ends_with(TEMP_SUFFIX)));
         assert_eq!(installed(&sub), None);
+        fs::remove_dir_all(&game).unwrap();
+    }
+
+    #[test]
+    fn without_the_aubmp_its_files_are_downloaded_if_the_server_has_them() {
+        let game = temp("alone");
+        let mods = game.join("Mods");
+        fs::create_dir_all(&mods).unwrap();
+        let mut list = vec![file("Maps/karte.e4m", "karte", "base"), file("Units/rtw.e4p", "rtw alt", "base"), file("neu.txt", "neu", "mod")];
+        let mut cache = HashCache::load(game.join("cache.json"));
+        let m = parse_manifest(&manifest(list.clone())).unwrap();
+        let error = plan(&m, &mods, &mut cache, true, &|_, _| {}).unwrap_err();
+        assert!(error.contains("AUBMP fehlt im Ordner Mods"), "{error}");
+
+        for f in &mut list {
+            f["url"] = json!("https://dl/x");
+        }
+        let m = parse_manifest(&manifest(list)).unwrap();
+        let all = plan(&m, &mods, &mut cache, true, &|_, _| {}).unwrap();
+        assert_eq!((all.download.len(), all.copy.len()), (3, 0));
+        assert_eq!(download_size(&m, &mods, &mut cache), all.download_bytes());
+
+        // One file fits, one is off: the AUBMP comes first, only the rest is loaded.
+        put(&mods.join("AUBMP"), "Maps/karte.e4m", "karte");
+        put(&mods.join("AUBMP"), "Units/rtw.e4p", "rtw anders");
+        let mixed = plan(&m, &mods, &mut cache, true, &|_, _| {}).unwrap();
+        assert_eq!(mixed.copy.iter().map(|(_, e)| e.path.as_str()).collect::<Vec<_>>(), ["Maps/karte.e4m"]);
+        assert_eq!(mixed.download.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["Units/rtw.e4p", "neu.txt"]);
         fs::remove_dir_all(&game).unwrap();
     }
 
