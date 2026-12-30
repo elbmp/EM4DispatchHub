@@ -76,6 +76,11 @@ fn sign_in() -> String {
     )
 }
 
+/// The page has the keyboard and the mouse, so it passes on F11 and a mouse at the top edge.
+const EDGE: &str = "(() => { let last = 0; \
+    addEventListener('keydown', (e) => { if (e.key !== 'F11') return; e.preventDefault(); if (!e.repeat) window.ipc.postMessage('{\"fullscreen\":true}'); }, true); \
+    addEventListener('mousemove', (e) => { if (e.clientY > 2 || e.timeStamp - last < 300) return; last = e.timeStamp; window.ipc.postMessage('{\"top\":true}'); }, true); })();";
+
 /// The dispatch site's own pages stay in the hub, everything else belongs in the browser.
 fn open_from(home: &str, url: &str) {
     if same_host(home, url) {
@@ -128,6 +133,9 @@ struct WebApp {
     window: Option<usize>,
     /// Still to do: a window that isn't on screen yet would keep its small size.
     maximize: bool,
+    /// On a full screen the bar shows until then.
+    bar_until: Rc<Cell<Instant>>,
+    full: bool,
     /// The address the hub's main window knows, and when it was last compared.
     told: (String, Option<Instant>),
 }
@@ -165,11 +173,13 @@ impl WebApp {
         let (toasts, clicks) = toast::Toasts::new(&cc.egui_ctx);
         let toasts = Rc::new(toasts);
         let old = toasts.clone();
+        let bar_until = Rc::new(Cell::new(Instant::now()));
+        let until = bar_until.clone();
         let (home, start) = (url.to_string(), url.to_string());
         let bg = theme::bg();
         let view = wry::WebViewBuilder::new_with_web_context(&mut context)
             .with_url(url)
-            .with_initialization_script(sign_in())
+            .with_initialization_script(format!("{}\n{EDGE}", sign_in()))
             // Without it the window flashes white until the page has loaded.
             .with_background_color((bg.r(), bg.g(), bg.b(), 255))
             .with_hotkeys_zoom(true)
@@ -194,6 +204,13 @@ impl WebApp {
                     if let Some(window) = &own {
                         window::mark_dispatch(window);
                     }
+                }
+                if message.get("fullscreen").is_some() {
+                    window::toggle_full_screen(&told_ctx);
+                }
+                if message.get("top").is_some() {
+                    until.set(Instant::now() + Duration::from_secs(1));
+                    told_ctx.request_repaint();
                 }
                 // Whoever has another dispatch window in front sees it there.
                 if message.get("notify").is_none() || !window::dispatch_in_front() {
@@ -229,7 +246,7 @@ impl WebApp {
             let size = [i.width() as usize, i.height() as usize];
             cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, &i), egui::TextureOptions::LINEAR)
         });
-        Ok(WebApp { view, _context: context, title, loading, status: reported, bounds: egui::Rect::NOTHING, clicks, logo, window: window::handle(cc), maximize: false, told: Default::default() })
+        Ok(WebApp { view, _context: context, title, loading, status: reported, bounds: egui::Rect::NOTHING, clicks, logo, window: window::handle(cc), maximize: false, bar_until, full: false, told: Default::default() })
     }
 
     fn bar(&self, ui: &mut Ui, frame: &eframe::Frame) {
@@ -266,7 +283,11 @@ impl WebApp {
             if tool(ui, icon::BACK, "Zurück") {
                 let _ = self.view.evaluate_script("history.back()");
             }
-            if let Some(hint) = hint {
+            let screen = window::full_screen(ui.ctx());
+            if tool(ui, icon::FULL_SCREEN, if screen { "Vollbild beenden (F11)" } else { "Vollbild (F11)" }) {
+                window::toggle_full_screen(ui.ctx());
+            }
+            if let Some(hint) = hint.or(screen.then_some("F11 beendet das Vollbild")) {
                 ui.add_space(6.0);
                 ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(theme::dim())).selectable(false));
             }
@@ -336,13 +357,41 @@ impl eframe::App for WebApp {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let full = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let bar = egui::Frame::new().fill(theme::chrome());
-        egui::Panel::top("bar").frame(bar).exact_size(BAR).show_separator_line(false).show(ui, |ui| self.bar(ui, frame));
+        let screen = window::full_screen(&ctx);
+        let full = screen || ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            window::toggle_full_screen(&ctx);
+        }
+        let now = Instant::now();
+        if screen != self.full {
+            self.full = screen;
+            // winit leaves the top row to Windows for the shadow, and a mouse there would reach neither the page nor the bar.
+            if screen && let Some(id) = self.window && let Some(at) = window::place(id, std::process::id()) {
+                let [x, y, w, h] = at.area;
+                window::put(id, [x, y - 1, w, h]);
+            }
+            self.bar_until.set(now + Duration::from_secs(4));
+        } else if ctx.pointer_hover_pos().is_some_and(|at| at.y < BAR) {
+            self.bar_until.set(self.bar_until.get().max(now + Duration::from_secs(1)));
+        }
+        let rest = self.bar_until.get().saturating_duration_since(now);
+        let shown = !screen || !rest.is_zero();
+        if screen && shown {
+            ctx.request_repaint_after(rest);
+        }
+        let whole = ui.max_rect();
+        if shown {
+            let bar = egui::Frame::new().fill(theme::chrome());
+            egui::Panel::top("bar").frame(bar).exact_size(BAR).show_separator_line(false).show(ui, |ui| self.bar(ui, frame));
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::chrome())).show(ui, |ui| {
             let mut area = ui.max_rect();
             if !full {
                 area = egui::Rect::from_min_max(area.min + vec2(RIM, 0.0), area.max - Vec2::splat(RIM));
+            }
+            if screen {
+                // Pushed down with its size kept, so the page doesn't lay itself out again for the bar.
+                area = whole.translate(vec2(0.0, if shown { BAR } else { 0.0 }));
             }
             self.fit(&ctx, area);
         });
