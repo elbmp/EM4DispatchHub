@@ -9,6 +9,7 @@ mod dispatch;
 mod gamecfg;
 mod images;
 mod layout;
+mod memory;
 mod mods;
 mod notes;
 mod publish;
@@ -214,6 +215,8 @@ struct AdapterApp {
     // be finishing a write to the sync file.
     sync: Arc<Mutex<bool>>,
     game_running: bool,
+    /// What the game takes in a beta, for the crash log.
+    memory: Arc<Mutex<memory::Track>>,
     game_checked: Option<Instant>,
     log_view: LogView,
     connected_at: String,
@@ -312,6 +315,7 @@ impl AdapterApp {
             shared: Arc::new(Mutex::new(Shared::default())),
             sync: Arc::new(Mutex::new(false)),
             game_running: false,
+            memory: memory::watch(|| read_setting(REG_GAME_DIR, DEFAULT_GAME_DIR)),
             game_checked: None,
             log_view: LogView::Hub,
             connected_at: String::new(),
@@ -993,7 +997,7 @@ impl AdapterApp {
             }
             let open_crash = ui
                 .add_enabled(crashed_at.is_some(), egui::Button::new(with_icon(icon::WARN, "Letzter Absturz")))
-                .on_hover_text("Das Log vom letzten Absturz. War der Hub dabei mit der Leitstelle verbunden, hat er es auch an deren Betreiber geschickt, ohne Namen und IP-Adressen.")
+                .on_hover_text("Das Log vom letzten Absturz. War der Hub dabei mit der Leitstelle verbunden, hat er es auch an deren Betreiber geschickt, ohne Namen und IP-Adressen. Hast du eine Beta installiert, steht am Ende auch, wie viel Speicher das Spiel belegt hat.")
                 .on_disabled_hover_text("Noch kein Absturz. Stürzt das Spiel ab, während der Hub offen ist, liegt hier das Log.");
             if open_crash.clicked() {
                 shell_open(&crash.display().to_string());
@@ -1019,10 +1023,11 @@ impl AdapterApp {
 
     /// EM4 writes no crash report of its own, only the end of logfile.txt knows.
     fn keep_crash_log(&self) {
-        let Some(log) = adapter::last_game_log(Path::new(&self.game_dir)).and_then(|p| std::fs::read(p).ok()) else { return };
+        let Some(mut log) = adapter::last_game_log(Path::new(&self.game_dir)).and_then(|p| std::fs::read(p).ok()) else { return };
         if !gamecfg::crashed(&log) {
             return;
         }
+        log.extend(self.memory.lock().unwrap().report().bytes());
         match std::fs::write(adapter::beside_exe(CRASH_LOG), &log) {
             Ok(()) => self.note(Level::Warn, "Das Spiel ist abgestürzt. Das Log liegt auf der Seite Spiel unter Letzter Absturz."),
             Err(e) => self.fail(format!("Absturz-Log nicht gesichert: {e}")),

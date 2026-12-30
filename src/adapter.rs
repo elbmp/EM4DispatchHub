@@ -1159,6 +1159,11 @@ fn adapter_status(sh: &Shared, game: bool) -> Value {
 }
 
 pub fn game_running() -> bool {
+    game_pid().is_some()
+}
+
+/// The running game's process id, 0 if Windows won't tell what runs.
+pub fn game_pid() -> Option<u32> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -1168,16 +1173,16 @@ pub fn game_running() -> bool {
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
-            return true; // can't tell, so don't hold commands back
+            return Some(0); // can't tell, so don't hold commands back
         }
         let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut found = false;
+        let mut found = None;
         let mut more = Process32FirstW(snapshot, &mut entry) != 0;
         while more {
             let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
             if crate::setup::GAME_EXES.iter().any(|exe| name.eq_ignore_ascii_case(exe)) {
-                found = true;
+                found = Some(entry.th32ProcessID);
                 break;
             }
             more = Process32NextW(snapshot, &mut entry) != 0;
