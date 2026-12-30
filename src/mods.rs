@@ -905,9 +905,14 @@ fn fetch_http<'a>(http: &'a ureq::Agent, [first, second]: [&'a str; 2], loaded: 
     }
 }
 
+/// Every file of a published version, also of one that isn't the channel's newest.
+pub fn fetch_manifest(http: &ureq::Agent, server: &str, codes: &[String], mod_id: &str, version: &str, login: Option<&str>) -> Result<Manifest, String> {
+    let url = format!("{server}/mods/{mod_id}/versions/{version}/manifest");
+    parse_manifest(&post_json(http, &url, None, &with_login(json!({ "codes": codes }), login))?)
+}
+
 fn load_manifest(http: &ureq::Agent, server: &str, codes: &[String], channel: &Channel, login: Option<&str>) -> Result<Manifest, String> {
-    let url = format!("{server}/mods/{}/versions/{}/manifest", channel.mod_id, channel.version);
-    let manifest = parse_manifest(&post_json(http, &url, None, &with_login(json!({ "codes": codes }), login))?)?;
+    let manifest = fetch_manifest(http, server, codes, &channel.mod_id, &channel.version, login)?;
     if manifest.folder != channel.folder {
         return Err("Das Manifest nennt einen anderen Mod-Ordner als der Katalog".into());
     }

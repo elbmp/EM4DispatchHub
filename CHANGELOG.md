@@ -6,6 +6,7 @@ Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der
 
 ### Verbessert
 - Der Server schickt die Dateien einer Mod jetzt gepackt. Beim Installieren zeigt der Hub, wie viel davon entpackt ist und wie viel er wirklich geladen hat. Elbstadt 0.6.0 braucht so etwa 300 statt 800 MB.
+- Beim Veröffentlichen steht neben dem Vergleich mit AUBMP, was sich seit der letzten Version geändert hat.
 
 ## 2.16.4
 

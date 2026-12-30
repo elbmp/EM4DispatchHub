@@ -93,6 +93,14 @@ pub fn delta(mod_dir: &Path, base_dir: &Path, cache: &mut HashCache, progress: &
     Ok(d)
 }
 
+/// (changed, new, gone) from one version's files to the next.
+fn compare(old: &[Entry], new: &[Entry]) -> [usize; 3] {
+    let by_path = |files: &[Entry]| files.iter().map(|f| (f.path.to_lowercase(), f.sha256.clone())).collect::<HashMap<_, _>>();
+    let (old, new) = (by_path(old), by_path(new));
+    let kept = new.iter().filter_map(|(path, sha)| old.get(path).map(|was| was != sha)).collect::<Vec<_>>();
+    [kept.iter().filter(|changed| **changed).count(), new.len() - kept.len(), old.len() - kept.len()]
+}
+
 /// Where players install: the working copy "X WIP" ships as "X".
 fn default_target(folder: &str) -> String {
     folder.strip_suffix(" WIP").unwrap_or(folder).to_string()
@@ -459,6 +467,10 @@ pub struct Page {
     comparing: Slot<Delta>,
     counting: Arc<Mutex<(usize, usize)>>,
     delta: Option<Result<Delta, String>>,
+    /// The mod and version published last, with its files once the server sent them.
+    last: Option<(String, String, Slot<Vec<Entry>>)>,
+    /// What changed since then, counted once per comparison.
+    since: Option<[usize; 3]>,
     /// The upload starts once the folder is compared again.
     queued: bool,
     busy: bool,
@@ -495,6 +507,8 @@ impl Page {
             comparing: Arc::default(),
             counting: Arc::default(),
             delta: None,
+            last: None,
+            since: None,
             queued: false,
             busy: false,
             status: Arc::default(),
@@ -568,7 +582,7 @@ impl Page {
         }
         let delta = self.comparing.lock().unwrap().take();
         if delta.is_some() {
-            self.delta = delta;
+            (self.delta, self.since) = (delta, None);
             if std::mem::take(&mut self.queued) && self.blocked().is_none() {
                 self.upload();
             }
@@ -627,6 +641,33 @@ impl Page {
             let _ = cache.save();
             *slot.lock().unwrap() = Some(result);
         });
+    }
+
+    /// The version published last and what changed since, None until the server sent its files.
+    fn since_last(&mut self) -> Option<(String, [usize; 3])> {
+        let id = self.mod_id.trim();
+        let newest = published(self.releases()).into_iter().find(|p| p.mod_id == id)?;
+        if self.last.as_ref().is_none_or(|(mod_id, version, _)| (mod_id, version) != (&newest.mod_id, &newest.version)) {
+            let slot = Slot::default();
+            (self.last, self.since) = (Some((newest.mod_id.clone(), newest.version.clone(), slot.clone())), None);
+            let login = self.asked.clone().flatten();
+            std::thread::spawn(move || {
+                let codes: Vec<String> = read_setting(crate::REG_MOD_CODES, "").lines().map(str::to_string).filter(|c| !c.is_empty()).collect();
+                let files = mods::fetch_manifest(&mods::agent(Duration::from_secs(60)), &mods::server(), &codes, &newest.mod_id, &newest.version, login.as_deref());
+                if let Err(e) = &files {
+                    adapter::log_error(&format!("Vergleich mit {} {}: {e}", newest.mod_id, newest.version));
+                }
+                *slot.lock().unwrap() = Some(files.map(|m| m.files));
+            });
+            return None;
+        }
+        let (_, version, slot) = self.last.as_ref()?;
+        if self.since.is_none() {
+            let files = slot.lock().unwrap();
+            let (Some(Ok(old)), Some(Ok(d))) = (files.as_ref(), &self.delta) else { return None };
+            self.since = Some(compare(old, &d.files));
+        }
+        Some((version.clone(), self.since?))
     }
 
     fn mod_name(&self) -> String {
@@ -917,13 +958,19 @@ impl Page {
             ui.checkbox(&mut self.dev_flag_ok, "Absichtlich so veröffentlichen").on_hover_cursor(egui::CursorIcon::PointingHand);
         }
         ui.separator();
+        let since = self.since_last();
         match &self.delta {
             Some(Ok(d)) => {
                 let numbers = [(d.changed, "geändert"), (d.added, "neu"), (d.removed, "entfallen")];
                 ui.columns(3, |cols| {
-                    for (ui, (count, label)) in cols.iter_mut().zip(numbers) {
+                    for (i, (ui, (count, label))) in cols.iter_mut().zip(numbers).enumerate() {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(count.to_string()).size(18.0).family(theme::semibold()).color(theme::STRONG));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(count.to_string()).size(18.0).family(theme::semibold()).color(theme::STRONG));
+                            if let Some((version, counts)) = &since {
+                                small(ui, &format!("{} seit {version}", counts[i]));
+                            }
+                        });
                         small(ui, label);
                     }
                 });
@@ -1319,6 +1366,14 @@ mod tests {
         assert_eq!(host_of("http://localhost:8080/backend"), "localhost");
         assert_eq!(Auth::Login("t".into()).header(), ("X-Hub-Login", "t"));
         assert_eq!(Auth::Key("k".into()).header(), ("X-Operator-Key", "k"));
+    }
+
+    #[test]
+    fn compares_with_the_version_before() {
+        let files = |list: &[(&str, &str)]| list.iter().map(|(p, s)| Entry { path: (*p).into(), size: 1, sha256: (*s).into(), origin: Origin::Mod, url: None }).collect::<Vec<_>>();
+        let old = files(&[("Units/rtw.e4p", "1"), ("Maps/a.e4m", "2"), ("weg.txt", "3")]);
+        let new = files(&[("units/RTW.e4p", "1"), ("Maps/a.e4m", "9"), ("neu.txt", "4"), ("neu2.txt", "4")]);
+        assert_eq!(compare(&old, &new), [1, 2, 1], "Windows paths ignore case");
     }
 
     #[test]
