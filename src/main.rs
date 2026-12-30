@@ -14,6 +14,7 @@ mod mods;
 mod notes;
 mod publish;
 mod season;
+mod settings;
 mod setup;
 mod submod;
 mod switch;
@@ -32,23 +33,17 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Stroke, Ui, Vec2, vec2};
 use serde_json::Value;
-use winreg::RegKey;
-use winreg::enums::HKEY_CURRENT_USER;
 
 use adapter::{Api, Level, Session, Shared, log_error};
 use gamecfg::{GameCfg, Settings};
 use images::{Images, Picture};
+use settings::{read_setting, write_setting};
 use submod::{Submod, notes_view};
 use theme::{icon, with_icon};
 
-// Same key and value names as the C# adapter, so a switch keeps the chosen paths.
-const REG_KEY: &str = r"Software\EMLst";
+// The names of the settings, from when they were in the registry.
 const REG_GAME_DIR: &str = "SelectedFolderPath";
-/// Not the C# adapter's name, see `REG_EMLST_CONFIG`.
 const REG_CONFIG: &str = "HubConfigPath";
-/// AUBMP's own EmLst.exe keeps its config here. The hub used to write it too, which pointed
-/// EmLst at the submod's config, so it is only read to take over a player's old choice.
-const REG_EMLST_CONFIG: &str = "SelectedConfigPath";
 /// The submod's mod ids, today's and the ones before its renamings.
 const SUBMOD_IDS: [&str; 3] = ["ELBMP", "AUBPlus", "AUBMP_Hypax_Submod"];
 /// The config before the current one, for the switch.
@@ -88,24 +83,6 @@ fn load_config(path: &Path) -> Result<Config, String> {
         serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("Kein gültiges JSON: {e}"))?;
     let api = raw["server_path"].as_str().ok_or("In der Config fehlt server_path")?.to_string();
     Ok(Config { api, mod_id: raw["mod_id"].clone(), raw })
-}
-
-fn read_setting(name: &str, default: &str) -> String {
-    RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(REG_KEY)
-        .and_then(|k| k.get_value::<String, _>(name))
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| default.to_string())
-}
-
-fn write_setting(name: &str, value: &str) {
-    let result = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(REG_KEY)
-        .and_then(|(k, _)| k.set_value(name, &value.to_string()));
-    if let Err(e) = result {
-        log_error(&format!("Einstellung {name} nicht gespeichert: {e}"));
-    }
 }
 
 /// The mod id as the game and the sync payload expect it: a JSON string without quotes.
@@ -228,6 +205,8 @@ struct AdapterApp {
     ask: Option<switch::Ask>,
     update: Arc<Mutex<Option<update::Ready>>>,
     update_busy: Arc<AtomicBool>,
+    /// The new version runs on trial, nothing may begin here that its start would cut off.
+    restarting: Arc<AtomicBool>,
     // What the startup check finds installs on its own; later finds wait for a click.
     update_auto: bool,
     update_waiting: bool,
@@ -299,7 +278,7 @@ impl AdapterApp {
             token: String::new(),
             game_dir: read_setting(REG_GAME_DIR, DEFAULT_GAME_DIR),
             game_dir_state: Pick::Missing,
-            config_path: read_setting(REG_CONFIG, &read_setting(REG_EMLST_CONFIG, "config.cfg")),
+            config_path: read_setting(REG_CONFIG, &settings::emlst_config().unwrap_or_else(|| "config.cfg".into())),
             config: None,
             config_state: Pick::Missing,
             session: None,
@@ -326,6 +305,7 @@ impl AdapterApp {
             ask: None,
             update: Arc::new(Mutex::new(None)),
             update_busy: Arc::default(),
+            restarting: Arc::default(),
             update_auto: false,
             update_waiting: false,
             checked: (Instant::now(), String::new()),
@@ -383,9 +363,9 @@ impl AdapterApp {
             return;
         }
         write_setting(REG_CONFIG, &self.config_path);
-        let current = read_setting(REG_EMLST_CONFIG, "");
+        let current = settings::emlst_config().unwrap_or_default();
         if let Some(file) = emlst_config(Path::new(&current), &Path::new(&self.game_dir).join("Mods")) {
-            write_setting(REG_EMLST_CONFIG, &file.display().to_string());
+            settings::set_emlst_config(&file.display().to_string());
         }
     }
 
@@ -404,7 +384,7 @@ impl AdapterApp {
             Ok(list) => *news.lock().unwrap() = list,
             Err(e) => log_error(&format!("Leitstellen-Neuigkeiten: {e}")),
         });
-        let idle = self.update.lock().unwrap().is_none() && !self.update_busy.swap(true, Ordering::SeqCst);
+        let idle = !self.restarting.load(Ordering::SeqCst) && self.update.lock().unwrap().is_none() && !self.update_busy.swap(true, Ordering::SeqCst);
         if idle {
             self.update_auto = false;
             let (shared, slot, busy) = (self.shared.clone(), self.update.clone(), self.update_busy.clone());
@@ -443,10 +423,17 @@ impl AdapterApp {
             return;
         }
         *self.update.lock().unwrap() = None;
-        match update::install(&ready) {
+        self.update_waiting = false;
+        self.note(Level::Info, &format!("Version {} wird gestartet", ready.version));
+        self.restarting.store(true, Ordering::SeqCst);
+        let (shared, restarting) = (self.shared.clone(), self.restarting.clone());
+        std::thread::spawn(move || match update::install(&ready) {
             Ok(()) => std::process::exit(0),
-            Err(e) => self.fail(format!("Update auf {} fehlgeschlagen: {e}", ready.version)),
-        }
+            Err(e) => {
+                adapter::fail(&shared, format!("Update auf {} fehlgeschlagen, Version {} läuft weiter: {e}", ready.version, env!("CARGO_PKG_VERSION")));
+                restarting.store(false, Ordering::SeqCst);
+            }
+        });
     }
 
     fn fail(&self, text: String) {
@@ -668,18 +655,11 @@ impl AdapterApp {
             }
             (None, None) => return,
         };
-        let result = std::process::Command::new(&exe)
-            .args(["-game", "-mod", &folder])
-            .current_dir(&self.game_dir)
-            .spawn();
-        // Not ShellExecute with arguments, which lets Windows ask for the rights: Defender deleted the
-        // two versions that started the game that way (2.16.6 and 2.16.7).
-        const NEEDS_ADMIN: i32 = 740;
-        if let Err(e) = result {
-            self.fail(match e.raw_os_error() {
-                Some(NEEDS_ADMIN) => "EM4 startet bei dir nur als Administrator. Starte den Hub als Administrator oder nimm bei Em4.exe unter Eigenschaften, Kompatibilität den Haken „Programm als Administrator ausführen“ weg.".into(),
-                _ => format!("{} lässt sich nicht starten: {e}", exe.display()),
-            });
+        // The folder is quoted only where needed, the game parses its command line itself.
+        let folder = if folder.contains(' ') { format!("\"{folder}\"") } else { folder };
+        // Not Command: where EM4 is set to run as administrator, it fails unless the hub runs as one too.
+        if let Err(e) = shell_run(&exe.display().to_string(), &format!("-game -mod {folder}"), &self.game_dir) {
+            self.fail(format!("{} lässt sich nicht starten: {e}", exe.display()));
         }
     }
 
@@ -1338,14 +1318,20 @@ fn resolution_combo(ui: &mut Ui, s: &mut Settings) {
 /// Opens a URL in the browser or a folder in Explorer. explorer.exe itself drops URLs
 /// with a query string and opens Documents instead.
 fn shell_open(url: &str) -> bool {
+    shell_run(url, "", "").is_ok()
+}
+
+/// Windows asks for administrator rights if the program needs them. An empty `dir` keeps the hub's own.
+fn shell_run(file: &str, args: &str, dir: &str) -> std::io::Result<()> {
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (verb, file) = (wide("open"), wide(url));
-    // SAFETY: both strings are NUL-terminated and outlive the call.
+    let (verb, file, args, folder) = (wide("open"), wide(file), wide(args), wide(dir));
+    let folder = if dir.is_empty() { std::ptr::null() } else { folder.as_ptr() };
+    // SAFETY: all strings are NUL-terminated and outlive the call.
     let result = unsafe {
-        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), folder, SW_SHOWNORMAL)
     };
-    result as usize > 32
+    if result as usize > 32 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 impl eframe::App for AdapterApp {
@@ -1370,6 +1356,9 @@ impl eframe::App for AdapterApp {
             self.check_updates();
         }
         self.apply_update(false);
+        if self.restarting.load(Ordering::SeqCst) {
+            ui.disable();
+        }
         self.poll_submods();
         self.poll_wrong_mod();
         if let Some(result) = self.publish.poll(self.login.as_deref(), self.game_running) {
@@ -1527,6 +1516,7 @@ fn main() -> eframe::Result {
     if update::take_new_name() {
         return Ok(());
     }
+    settings::move_in();
     let publish = args.iter().any(|a| a == "--publish");
     let day = args.iter().skip_while(|a| *a != "--date").nth(1).and_then(|d| d.parse().ok());
     eframe::run_native(

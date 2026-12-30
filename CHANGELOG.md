@@ -2,14 +2,13 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
-## 2.16.8
-
-### Behoben
-- Windows Defender hat die Versionen 2.16.6 und 2.16.7 als Schadsoftware gemeldet und gelöscht. Nach allem, was wir geprüft haben, war das ein Fehlalarm. Der Hub startet EM4 deshalb wieder so wie in 2.16.5.
+## 2.16.9
 
 ### Verbessert
-- Neue Versionen erscheinen erst, wenn der Virenscan von Microsoft nichts meldet.
-- Läuft EM4 bei dir als Administrator, musst du auch den Hub wieder als Administrator starten. Klappt der Start deshalb nicht, steht im Log jetzt, woran es liegt und was du tun kannst.
+- Windows Defender hat die Versionen 2.16.6 und 2.16.7 bei einigen gelöscht. Nach allem, was wir geprüft haben, war das ein Fehlalarm. Neue Versionen erscheinen jetzt erst, wenn der Virenscan von Microsoft nichts meldet.
+- Startet ein Update nicht, kehrt der Hub zur vorherigen Version zurück und läuft weiter.
+- Ab dieser Version prüft der Hub vor jedem Update, ob die Datei vollständig ist und wirklich von uns kommt.
+- Einstellungen liegen jetzt in `%LOCALAPPDATA%\EM4 Dispatch Hub\Einstellungen.json` statt in der Registry. Was du eingestellt hast, übernimmt der Hub. Anmeldung und Schlüssel bleiben in der Anmeldeinformationsverwaltung von Windows.
 
 ## 2.16.7
 

@@ -4,16 +4,24 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use base64::prelude::*;
 use serde_json::Value;
 
 use crate::adapter::{Level, Shared, log_error};
-use crate::mods::Release;
+use crate::mods::{Release, sha256_reader};
 
 const LATEST: &str = "https://api.github.com/repos/itshypax/EM4DispatchHub/releases/latest";
 const RELEASES: &str = "https://api.github.com/repos/itshypax/EM4DispatchHub/releases?per_page=50";
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
+/// Belongs to the secret UPDATE_KEY that release.yml signs with. Without the matching key no hub
+/// takes an update any more, so a new one has to go out in a version signed with the old one.
+const UPDATE_KEY: &str = include_str!("../assets/update-key.pem");
+/// The version that didn't start here. It isn't tried again, the next one is.
+const REG_FAILED: &str = "FailedUpdate";
+/// Windows errors for a file the virus scanner blocks or has removed.
+const VIRUS: [i32; 2] = [225, 226];
 pub const EXE_NAME: &str = "EM4DispatchHub.exe";
 /// Names the hub had before; a self-update keeps the file name, so the new version renames itself.
 const OLD_NAMES: [&str; 5] = ["EMLstHub.exe", "AUBPlusHub.exe", "AUBLstHub.exe", "AUBLstAdapter.exe", "emlst-adapter.exe"];
@@ -57,38 +65,71 @@ fn download(exe: &Path, shared: &Mutex<Shared>) -> Result<Option<Ready>, String>
         .and_then(|mut res| res.body_mut().read_json())
         .map_err(|e| format!("{LATEST}: {e}"))?;
     let tag = release["tag_name"].as_str().unwrap_or_default();
-    if !newer(tag, env!("CARGO_PKG_VERSION")) {
+    let version = tag.trim_start_matches('v').to_string();
+    if !newer(tag, env!("CARGO_PKG_VERSION")) || crate::read_setting(REG_FAILED, "") == version {
         return Ok(None);
     }
-    let asset = release["assets"]
-        .as_array()
-        .and_then(|a| a.iter().find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(".exe"))))
-        .ok_or(format!("Release {tag} hat keine Exe"))?;
-    let url = asset["browser_download_url"].as_str().ok_or("Exe ohne Download-Link")?;
-    let version = tag.trim_start_matches('v').to_string();
+    let asset = |end: &str| {
+        let list = release["assets"].as_array()?;
+        list.iter().find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(end)))
+    };
+    let get = |asset: &Value| {
+        let url = asset["browser_download_url"].as_str().ok_or("Datei ohne Download-Link")?;
+        http.get(url).header("User-Agent", "EM4DispatchHub").call().map(|res| res.into_body()).map_err(|e| format!("{url}: {e}"))
+    };
+    let program = asset(".exe").ok_or(format!("Release {tag} hat keine Exe"))?;
+    let signature = asset(".exe.sig").ok_or(format!("Release {tag} hat keine Signatur"))?;
     shared.lock().unwrap().push(Level::Info, format!("Version {version} gefunden, wird geladen"));
 
     let file = exe.with_extension("new");
-    let mut out = fs::File::create(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let res = http.get(url).header("User-Agent", "EM4DispatchHub").call().map_err(|e| format!("{url}: {e}"))?;
-    let written = io::copy(&mut res.into_body().into_reader(), &mut out).map_err(|e| format!("{url}: {e}"));
-    drop(out);
-    // A cut connection leaves a short file; GitHub states the size, and TLS covers the rest.
-    if written.as_ref().ok() != asset["size"].as_u64().as_ref() {
+    let checked = (|| {
+        let signature = get(signature)?.read_to_string().map_err(|e| format!("Signatur: {e}"))?;
+        let mut body = get(program)?.into_reader();
+        // Read back from the disk, so a virus scanner speaks up before the exe takes the hub's place.
+        let sha256 = fs::File::create(&file)
+            .and_then(|mut out| io::copy(&mut body, &mut out))
+            .and_then(|_| sha256_reader(fs::File::open(&file)?))
+            .map_err(|e| {
+                if e.raw_os_error().is_some_and(|code| VIRUS.contains(&code)) {
+                    crate::write_setting(REG_FAILED, &version);
+                }
+                format!("{}: {e}", file.display())
+            })?;
+        verify(&version, &sha256, program["digest"].as_str(), &signature, &public_key(UPDATE_KEY))
+    })();
+    if let Err(e) = checked {
         let _ = fs::remove_file(&file);
-        let error = written.err().unwrap_or_else(|| "Download unvollständig".into());
-        shared.lock().unwrap().push(Level::Warn, format!("Update auf {version} nicht geladen"));
-        return Err(error);
+        shared.lock().unwrap().push(Level::Warn, format!("Update auf {version} nicht geladen, Version {} läuft weiter", env!("CARGO_PKG_VERSION")));
+        return Err(e);
     }
     Ok(Some(Ready { version, file }))
 }
 
-/// The previous exe stays locked until its process ends, which may take a moment
-/// after it started this one.
+/// `digest` is what GitHub says about the file and only tells a broken download apart. What counts
+/// is the signature. It names the version too, so an old exe can't come back as a new one.
+fn verify(version: &str, sha256: &str, digest: Option<&str>, signature: &str, key: &[u8]) -> Result<(), String> {
+    if digest.and_then(|d| d.strip_prefix("sha256:")).is_some_and(|d| d != sha256) {
+        return Err("Download unvollständig oder beschädigt".into());
+    }
+    let signature = BASE64_STANDARD.decode(signature.trim()).unwrap_or_default();
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+        .verify(format!("EM4DispatchHub {version} {sha256}").as_bytes(), &signature)
+        .map_err(|_| "Signatur passt nicht zur Datei".into())
+}
+
+/// The key is the last 32 bytes of what a PEM file holds for Ed25519.
+fn public_key(pem: &str) -> Vec<u8> {
+    let body: String = pem.lines().filter(|l| !l.starts_with("---")).map(str::trim).collect();
+    let der = BASE64_STANDARD.decode(body).unwrap_or_default();
+    der[der.len().saturating_sub(32)..].to_vec()
+}
+
+/// The previous exe stays locked until its process ends, and that watches this one for
+/// `TRIAL` first.
 fn remove_old(exe: &Path) -> bool {
     let _ = fs::remove_file(exe.with_extension("older"));
     let old = exe.with_extension("old");
-    for _ in 0..20 {
+    for _ in 0..60 {
         match fs::remove_file(&old) {
             Ok(()) => return true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
@@ -181,11 +222,40 @@ fn renamed(exe: &Path) -> Option<PathBuf> {
     (OLD_NAMES.iter().any(|old| old.eq_ignore_ascii_case(name)) && !new.exists()).then_some(new)
 }
 
-/// Puts the new exe in place and starts it; the caller exits right after.
+/// How long the new hub has to stay up before this one leaves.
+const TRIAL: Duration = Duration::from_secs(5);
+
+/// Puts the new exe in place and starts it; the caller exits right after. If it doesn't come up,
+/// this version goes back in its place and the hub runs on.
 pub fn install(ready: &Ready) -> io::Result<()> {
     let exe = std::env::current_exe()?;
     swap(&exe, &ready.file)?;
-    std::process::Command::new(&exe).spawn().map(drop)
+    start(&exe, &[], TRIAL).inspect_err(|_| {
+        crate::write_setting(REG_FAILED, &ready.version);
+        if let Err(e) = undo(&exe) {
+            log_error(&format!("Vorherige Version nicht zurückgeholt: {e}"));
+        }
+    })
+}
+
+/// An exit without an error is fine: someone closed the hub, or it went on under its new name.
+fn start(exe: &Path, args: &[&str], trial: Duration) -> io::Result<()> {
+    let mut hub = std::process::Command::new(exe).args(args).spawn()?;
+    let until = Instant::now() + trial;
+    while Instant::now() < until {
+        match hub.try_wait()? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => return Err(io::Error::other(format!("beendet sich gleich wieder ({status})"))),
+            None => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    Ok(())
+}
+
+/// The virus scanner may have taken the new exe already.
+fn undo(exe: &Path) -> io::Result<()> {
+    let _ = fs::remove_file(exe);
+    fs::rename(exe.with_extension("old"), exe)
 }
 
 #[cfg(test)]
@@ -219,6 +289,54 @@ mod tests {
         assert_eq!(section(text, "2.1.0").unwrap(), "### Neu\n- A");
         assert_eq!(section(text, "2.0.0").unwrap(), "- B");
         assert_eq!(section(text, "2.1"), None);
+    }
+
+    #[test]
+    fn only_a_signed_exe_of_that_version_passes() {
+        // Made with openssl, as in release.yml.
+        const KEY: &str = "-----BEGIN PUBLIC KEY-----\r\nMCowBQYDK2VwAyEAih0G23wr7tsZyXgaCgzARQIfR0KHWimg18T8I4tmhUQ=\r\n-----END PUBLIC KEY-----\r\n";
+        const SIGNATURE: &str = "ZFqFY6mE9ytkxnlGJKFSoccx0OkM08Gc56lrQfgrvbuUhao9bCGtZCvrMvcNaKqtQhwfEyLyFRY20/n5rMEdBQ==";
+        const SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let key = public_key(KEY);
+        let digest = format!("sha256:{SHA256}");
+        assert_eq!(verify("9.0.0", SHA256, Some(&digest), SIGNATURE, &key), Ok(()));
+        assert_eq!(verify("9.0.0", SHA256, None, SIGNATURE, &key), Ok(()));
+        assert!(verify("9.0.0", SHA256, Some("sha256:00"), SIGNATURE, &key).unwrap_err().contains("beschädigt"));
+        assert!(verify("9.0.1", SHA256, Some(&digest), SIGNATURE, &key).is_err(), "an old exe under a new number");
+        assert!(verify("9.0.0", &SHA256.replace('a', "b"), None, SIGNATURE, &key).is_err());
+        assert!(verify("9.0.0", SHA256, Some(&digest), "", &key).is_err());
+        assert!(verify("9.0.0", SHA256, Some(&digest), SIGNATURE, &public_key("")).is_err());
+        assert_eq!(public_key(UPDATE_KEY).len(), 32);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_hub_that_does_not_come_up_gives_way_to_the_old_one() {
+        let dir = std::env::temp_dir().join("aublst-adapter-undo-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (exe, new) = (dir.join("Hub.exe"), dir.join("Hub.new"));
+        let trial = Duration::from_secs(2);
+        let run = |args: &[&str]| start(Path::new(r"C:\Windows\System32\cmd.exe"), args, trial);
+        assert!(run(&["/c", "exit 0"]).is_ok());
+        assert!(run(&["/c", "exit 3"]).is_err());
+        assert!(run(&["/c", "ping -n 5 127.0.0.1 >nul & exit 3"]).is_ok(), "still up after the trial");
+
+        fs::write(&exe, "old").unwrap();
+        fs::write(&new, "no program").unwrap();
+        swap(&exe, &new).unwrap();
+        assert!(start(&exe, &[], trial).is_err());
+        undo(&exe).unwrap();
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+        assert!(!exe.with_extension("old").exists());
+
+        // The virus scanner was faster.
+        fs::write(&new, "no program").unwrap();
+        swap(&exe, &new).unwrap();
+        fs::remove_file(&exe).unwrap();
+        undo(&exe).unwrap();
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

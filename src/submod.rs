@@ -650,7 +650,7 @@ impl AdapterApp {
         }
     }
 
-    /// Testers get a code for a private channel; it stays in the registry.
+    /// Testers get a code for a private channel; it stays in the settings.
     pub fn access(&mut self, ui: &mut Ui) {
         ui.add(egui::Label::new("Mit einem Zugangscode installierst du Versionen, die noch nicht für alle sichtbar sind.").wrap());
         let mut submit = false;
