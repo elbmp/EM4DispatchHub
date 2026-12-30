@@ -228,6 +228,8 @@ struct AdapterApp {
     ask: Option<switch::Ask>,
     update: Arc<Mutex<Option<update::Ready>>>,
     update_busy: Arc<AtomicBool>,
+    /// The new version runs on trial, nothing may begin here that its start would cut off.
+    restarting: Arc<AtomicBool>,
     // What the startup check finds installs on its own; later finds wait for a click.
     update_auto: bool,
     update_waiting: bool,
@@ -326,6 +328,7 @@ impl AdapterApp {
             ask: None,
             update: Arc::new(Mutex::new(None)),
             update_busy: Arc::default(),
+            restarting: Arc::default(),
             update_auto: false,
             update_waiting: false,
             checked: (Instant::now(), String::new()),
@@ -404,7 +407,7 @@ impl AdapterApp {
             Ok(list) => *news.lock().unwrap() = list,
             Err(e) => log_error(&format!("Leitstellen-Neuigkeiten: {e}")),
         });
-        let idle = self.update.lock().unwrap().is_none() && !self.update_busy.swap(true, Ordering::SeqCst);
+        let idle = !self.restarting.load(Ordering::SeqCst) && self.update.lock().unwrap().is_none() && !self.update_busy.swap(true, Ordering::SeqCst);
         if idle {
             self.update_auto = false;
             let (shared, slot, busy) = (self.shared.clone(), self.update.clone(), self.update_busy.clone());
@@ -443,10 +446,17 @@ impl AdapterApp {
             return;
         }
         *self.update.lock().unwrap() = None;
-        match update::install(&ready) {
+        self.update_waiting = false;
+        self.note(Level::Info, &format!("Version {} wird gestartet", ready.version));
+        self.restarting.store(true, Ordering::SeqCst);
+        let (shared, restarting) = (self.shared.clone(), self.restarting.clone());
+        std::thread::spawn(move || match update::install(&ready) {
             Ok(()) => std::process::exit(0),
-            Err(e) => self.fail(format!("Update auf {} fehlgeschlagen: {e}", ready.version)),
-        }
+            Err(e) => {
+                adapter::fail(&shared, format!("Update auf {} fehlgeschlagen, Version {} läuft weiter: {e}", ready.version, env!("CARGO_PKG_VERSION")));
+                restarting.store(false, Ordering::SeqCst);
+            }
+        });
     }
 
     fn fail(&self, text: String) {
@@ -1369,6 +1379,9 @@ impl eframe::App for AdapterApp {
             self.check_updates();
         }
         self.apply_update(false);
+        if self.restarting.load(Ordering::SeqCst) {
+            ui.disable();
+        }
         self.poll_submods();
         self.poll_wrong_mod();
         if let Some(result) = self.publish.poll(self.login.as_deref(), self.game_running) {

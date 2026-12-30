@@ -6,6 +6,8 @@ Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der
 
 ### Verbessert
 - Windows Defender hat die Versionen 2.16.6 und 2.16.7 bei einigen gelöscht. Nach allem, was wir geprüft haben, war das ein Fehlalarm. Neue Versionen erscheinen jetzt erst, wenn der Virenscan von Microsoft nichts meldet.
+- Startet ein Update nicht, kehrt der Hub zur vorherigen Version zurück und läuft weiter.
+- Ab dieser Version prüft der Hub vor jedem Update, ob die Datei vollständig ist und wirklich von uns kommt.
 
 ## 2.16.7
 
