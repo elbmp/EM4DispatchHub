@@ -369,7 +369,10 @@ impl AdapterApp {
                 let numbers = match j.phase.as_str() {
                     _ if j.total == 0 => String::new(),
                     mods::CHECKING => format!("{} von {}", j.done, j.total),
-                    _ => mods::size_progress(j.done, j.total),
+                    _ => match j.loaded {
+                        Some(loaded) => format!("{} entpackt, {} geladen", mods::size_progress(j.done, j.total), mods::size_text(loaded)),
+                        None => mods::size_progress(j.done, j.total),
+                    },
                 };
                 let share = (j.total > 0).then(|| j.done as f32 / j.total as f32);
                 theme::progress(ui, inner.width().min(560.0), share, &j.phase, &numbers);
@@ -442,8 +445,8 @@ impl AdapterApp {
     fn version_line(&self, ui: &mut Ui, channel: &Channel, installed: Option<&mods::Installed>, size: Option<u64>) {
         let size = match size {
             Some(0) => "nichts herunterzuladen".into(),
-            Some(bytes) => format!("{} Download", mods::size_text(bytes)),
-            None => format!("etwa {} Download", mods::size_text(channel.download_bytes)),
+            // The server packs the files, by how much shows only while loading.
+            _ => format!("bis zu {} Download", mods::size_text(size.unwrap_or(channel.download_bytes))),
         };
         let (version, state, color, more) = match installed {
             None => (&channel.version, "Nicht installiert".to_string(), theme::TEXT, size),

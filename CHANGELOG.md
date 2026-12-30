@@ -2,6 +2,11 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.5
+
+### Verbessert
+- Der Server schickt die Dateien einer Mod jetzt gepackt. Beim Installieren zeigt der Hub, wie viel davon entpackt ist und wie viel er wirklich geladen hat. Elbstadt 0.6.0 braucht so etwa 300 statt 800 MB.
+
 ## 2.16.4
 
 ### Neu

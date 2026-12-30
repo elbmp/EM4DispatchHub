@@ -2,6 +2,7 @@
 //! target manifest: every file of the mod folder with its SHA-256, either copied from
 //! the player's own AUBMP ("base") or downloaded ("mod"). Nothing downloaded is ever run.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -600,13 +601,13 @@ pub fn agent(timeout: Duration) -> ureq::Agent {
 
 /// POST with JSON, the server's error text on a 4xx or 5xx.
 pub fn post_json(http: &ureq::Agent, url: &str, auth: Option<(&str, &str)>, body: &Value) -> Result<Value, String> {
-    let mut req = http.post(url).header("User-Agent", "AUBLstHub");
+    let mut req = http.post(url).header("User-Agent", "AUBLstHub").header("Accept-Encoding", "gzip");
     if let Some((name, value)) = auth {
         req = req.header(name, value);
     }
-    let mut res = req.send_json(body).map_err(|e| format!("{url}: {e}"))?;
+    let res = req.send_json(body).map_err(|e| format!("{url}: {e}"))?;
     let status = res.status().as_u16();
-    let value: Value = res.body_mut().with_config().limit(64 << 20).read_json().unwrap_or(Value::Null);
+    let value: Value = serde_json::from_reader(io::BufReader::new(unpacked(res, &Loaded::default()).take(64 << 20))).unwrap_or(Value::Null);
     if status >= 400 {
         return Err(value["error"].as_str().map_or_else(|| format!("Server antwortet {status}"), str::to_string));
     }
@@ -834,6 +835,35 @@ pub fn current_verdict(check: LoginCheck, sent_with: Option<&str>, current: Opti
 /// The phase counted in files, all others count bytes.
 pub const CHECKING: &str = "Dateien prüfen";
 const LOADING: &str = "Herunterladen";
+const UNPACKING: &str = "Herunterladen und entpacken";
+
+/// What came over the line, packed or not; the files on the disk are counted apart.
+#[derive(Default)]
+struct Loaded {
+    bytes: Cell<u64>,
+    packed: Cell<bool>,
+}
+
+struct Counting<'a, R>(R, &'a Loaded);
+
+impl<R: Read> Read for Counting<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.bytes.set(self.1.bytes.get() + n as u64);
+        Ok(n)
+    }
+}
+
+/// The body, unpacked if the server sent it with gzip.
+fn unpacked(res: ureq::http::Response<ureq::Body>, loaded: &Loaded) -> Box<dyn Read + '_> {
+    let packed = res.headers().get("content-encoding").is_some_and(|e| e == "gzip");
+    let body = Counting(res.into_body().into_reader(), loaded);
+    if packed {
+        loaded.packed.set(true);
+        return Box::new(flate2::read::MultiGzDecoder::new(body));
+    }
+    Box::new(body)
+}
 
 /// Progress of an install or repair, read by the submod's page.
 #[derive(Clone, Debug, Default)]
@@ -841,6 +871,8 @@ pub struct Job {
     pub phase: String,
     pub done: u64,
     pub total: u64,
+    /// Bytes over the line, only while the server packs the files.
+    pub loaded: Option<u64>,
     pub result: Option<Result<String, String>>,
 }
 
@@ -848,8 +880,8 @@ pub struct Job {
 const DOWNLOADS: [&str; 2] = ["https://download.elbmp.de/", "https://dl.aublst.de/"];
 
 /// Asks the first address, and the second for the rest of the job once that one fails.
-fn fetch_http<'a>(http: &'a ureq::Agent, [first, second]: [&'a str; 2]) -> impl FnMut(&Entry, &mut dyn Write) -> Result<(), String> + 'a {
-    let get = |url: &str| http.get(url).config().timeout_connect(Some(Duration::from_secs(10))).build().header("User-Agent", "AUBLstHub").call();
+fn fetch_http<'a>(http: &'a ureq::Agent, [first, second]: [&'a str; 2], loaded: &'a Loaded) -> impl FnMut(&Entry, &mut dyn Write) -> Result<(), String> + 'a {
+    let get = |url: &str| http.get(url).config().timeout_connect(Some(Duration::from_secs(10))).build().header("User-Agent", "AUBLstHub").header("Accept-Encoding", "gzip").call();
     let mut first_works = true;
     move |entry, out| {
         let url = entry.url.as_deref().unwrap_or_default();
@@ -869,7 +901,7 @@ fn fetch_http<'a>(http: &'a ureq::Agent, [first, second]: [&'a str; 2]) -> impl 
             403 => return Err("Der Download-Link ist abgelaufen. Bitte noch einmal starten.".into()),
             s => return Err(format!("{}: Server antwortet {s}", entry.path)),
         }
-        io::copy(&mut res.into_body().into_reader(), out).map(drop).map_err(|e| format!("{}: {e}", entry.path))
+        io::copy(&mut unpacked(res, loaded), out).map(drop).map_err(|e| format!("{}: {e}", entry.path))
     }
 }
 
@@ -913,9 +945,14 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
         let plan = plan(&manifest, &mods_dir, &mut cache, trust, &checked);
         let _ = cache.save();
         let plan = plan?;
-        let mut fetch = fetch_http(&http, DOWNLOADS);
+        let loaded = Loaded::default();
+        let mut fetch = fetch_http(&http, DOWNLOADS, &loaded);
         let copying = format!("Aus {} kopieren", manifest.base_folder);
-        let step = |origin, done, total| set(if origin == Origin::Base { &copying } else { LOADING }, done, total);
+        let step = |origin, done, total| {
+            let packed = origin == Origin::Mod && loaded.packed.get();
+            set(if origin == Origin::Base { &copying } else if packed { UNPACKING } else { LOADING }, done, total);
+            job.lock().unwrap().loaded = packed.then(|| loaded.bytes.get());
+        };
         let result = apply(&manifest, &plan, &game_dir, &old, &mut cache, &mut fetch, &step);
         let _ = cache.save();
         result?;
@@ -925,10 +962,11 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
             format!("{} {} geprüft, alles in Ordnung", channel.mod_name, manifest.version)
         } else {
             format!(
-                "{} {} installiert. Dateien: {} geladen, {} aus {} kopiert, {} entfernt",
+                "{} {} installiert. Dateien: {} geladen{}, {} aus {} kopiert, {} entfernt",
                 channel.mod_name,
                 manifest.version,
                 plan.download.len(),
+                if loaded.packed.get() { format!(" ({} statt {})", size_text(loaded.bytes.get()), size_text(plan.download_bytes())) } else { String::new() },
                 plan.copy.len(),
                 manifest.base_folder,
                 plan.delete.len()
@@ -945,17 +983,19 @@ pub fn run(server: String, codes: Vec<String>, channel: Channel, game_dir: PathB
 #[cfg(test)]
 mod tests {
     /// Serves one answer to every request and counts them.
-    fn host(kind: &'static str, body: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    fn host(kind: &'static str, body: impl Into<Vec<u8>>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (address, asked) = (format!("http://{}/", listener.local_addr().unwrap()), std::sync::Arc::<std::sync::atomic::AtomicUsize>::default());
+        let body = body.into();
         let count = asked.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let _ = stream.read(&mut [0; 2048]);
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(&body);
             }
         });
         (address, asked)
@@ -966,7 +1006,8 @@ mod tests {
         use std::sync::atomic::Ordering::SeqCst;
         let http = super::agent(std::time::Duration::from_secs(5));
         let load = |first: &str, second: &str| {
-            let mut fetch = super::fetch_http(&http, [first, second]);
+            let loaded = super::Loaded::default();
+            let mut fetch = super::fetch_http(&http, [first, second], &loaded);
             let entry = super::Entry { path: "a".into(), size: 5, sha256: String::new(), origin: super::Origin::Mod, url: Some(format!("{second}ab?e=1&s=2")) };
             let mut out = Vec::new();
             (0..2).for_each(|_| fetch(&entry, &mut out).unwrap());
@@ -981,6 +1022,21 @@ mod tests {
         assert_eq!((parked_asked.load(SeqCst), old_asked.load(SeqCst)), (1, 2), "the first address is asked once");
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         assert_eq!(load(&format!("http://{closed}/"), &old), "alt..alt..");
+    }
+
+    #[test]
+    fn a_packed_file_arrives_unpacked_and_counts_what_was_sent() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&[b'v'; 5000]).unwrap();
+        let sent = gz.finish().unwrap();
+        let (address, _) = host("application/octet-stream\r\nContent-Encoding: gzip", sent.clone());
+        let (loaded, http) = (super::Loaded::default(), super::agent(std::time::Duration::from_secs(5)));
+        let entry = super::Entry { path: "a".into(), size: 5000, sha256: String::new(), origin: super::Origin::Mod, url: Some(address.clone()) };
+        let mut out = Vec::new();
+        super::fetch_http(&http, [&address, "http://unused/"], &loaded)(&entry, &mut out).unwrap();
+        assert_eq!(out, [b'v'; 5000]);
+        assert_eq!((loaded.packed.get(), loaded.bytes.get()), (true, sent.len() as u64));
     }
 
     #[test]
