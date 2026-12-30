@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 jobs:
   build:
@@ -13,6 +14,8 @@ jobs:
     env:
       VT_API_KEY: ${{ secrets.VT_API_KEY }}
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       # The whole history: the Discord post lists the pull requests since the previous tag.
       - uses: actions/checkout@v7
@@ -22,9 +25,10 @@ jobs:
       - run: cargo test --release
       - run: .github/discord.test.ps1
         shell: pwsh
+      - run: .github/virustotal.test.ps1
+        shell: pwsh
       - run: cargo build --release
-      # Without the secret the release goes out with the checksum only.
-      - if: env.VT_API_KEY != ''
+      - id: upload
         uses: crazy-max/ghaction-virustotal@v5
         with:
           vt_api_key: ${{ env.VT_API_KEY }}
@@ -41,15 +45,28 @@ jobs:
           if (-not $log) { throw "CHANGELOG.md has no section for $tag" }
           $log | Set-Content changelog.md -Encoding utf8 -NoNewline
           $hash = (Get-FileHash target/release/EM4DispatchHub.exe -Algorithm SHA256).Hash.ToLower()
-          $notes = @($log, '', '## Download prüfen', '', "SHA-256 von ``EM4DispatchHub.exe``: ``$hash``")
-          if ($env:VT_API_KEY) {
-            $notes += '', "Virenscan: [Ergebnis auf VirusTotal](https://www.virustotal.com/gui/file/$hash)"
-          }
+          $notes = @($log, '', '## Download prüfen', '', "SHA-256 von ``EM4DispatchHub.exe``: ``$hash``",
+            '', "Virenscan: [Ergebnis auf VirusTotal](https://www.virustotal.com/gui/file/$hash)")
           $notes | Set-Content release-notes.md -Encoding utf8
       - uses: softprops/action-gh-release@v3
         with:
           files: target/release/EM4DispatchHub.exe
           body_path: release-notes.md
+          draft: true
+      # Defender deleted 2.16.7 on players' machines, so nobody gets a version before this has passed.
+      # The draft keeps the exact file: it goes to Microsoft as a false positive and can be published by hand.
+      - name: Virus scan
+        id: scan
+        shell: pwsh
+        env:
+          LINKS: ${{ steps.upload.outputs.analysis }}
+        run: |
+          $scan = .github/virustotal.ps1 -Links $env:LINKS
+          "found=$($scan.Found -join ', ')" >> $env:GITHUB_OUTPUT
+          if (-not $scan.Clean) { throw "Microsoft's verdict: $($scan.Microsoft)" }
+      - name: Publish
+        id: publish
+        run: gh release edit "${{ github.ref_name }}" --draft=false --latest
       # Posts to the news channel once the release is up; without the secret nothing is posted.
       # "[no discord]" in the message of the tagged commit skips the post.
       - name: Discord
@@ -63,3 +80,24 @@ jobs:
           $body = .github/discord.ps1 -Version $tag.TrimStart('v') -Log (Get-Content changelog.md -Raw -Encoding utf8) -Pulls $pulls
           # Without with_components Discord ignores everything in the message.
           Invoke-RestMethod -Uri "$($env:DISCORD_WEBHOOK)?wait=true&with_components=true" -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
+      # Also when all went well but some other scanner reports the file.
+      - name: Issue
+        if: failure() || steps.scan.outputs.found
+        shell: pwsh
+        env:
+          FOUND: ${{ steps.scan.outputs.found }}
+          SCAN: ${{ steps.scan.outcome }}
+          PUBLISHED: ${{ steps.publish.outcome }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $online = $env:PUBLISHED -eq 'success'
+          $text = @(if ($online) { "Hub $tag ist online, aber es gab eine Meldung." } else { "Hub $tag ist nicht veröffentlicht." })
+          if ($env:FOUND) { $text += '', "Virenscanner: ``$env:FOUND``" }
+          if ($env:SCAN -eq 'failure') {
+            $text += '', 'Ohne sauberes Ergebnis von Microsoft bleibt die Version ein Entwurf unter Releases. Ist es ein Fehlalarm, dort die Exe laden, bei https://www.microsoft.com/en-us/wdsi/filesubmission melden und den Entwurf erst danach von Hand veröffentlichen.'
+          }
+          $text += '', "Ablauf: $env:RUN"
+          $text | Set-Content issue.md -Encoding utf8
+          $title = if ($online) { "Release $tag`: Meldung beim Virenscan oder danach" } else { "Release $tag nicht veröffentlicht" }
+          gh issue create --title $title --body-file issue.md
