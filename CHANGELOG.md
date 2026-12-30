@@ -2,6 +2,11 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.6
+
+### Behoben
+- Läuft EM4 bei dir als Administrator, musst du den Hub nicht mehr selbst als Administrator starten. Windows fragt beim Klick auf "Spiel starten" nur noch für das Spiel nach.
+
 ## 2.16.5
 
 ### Verbessert
