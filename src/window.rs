@@ -27,9 +27,21 @@ fn maximized(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().maximized.unwrap_or(false))
 }
 
+/// The window covers the whole screen, the taskbar too.
+pub fn full_screen(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+}
+
+pub fn toggle_full_screen(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full_screen(ctx)));
+}
+
 /// Lets whatever isn't a button in `ui` move the window, as a title bar would. egui's own
 /// StartDrag does nothing while the page in a dispatch window has the focus.
 pub fn drag(ui: &mut Ui, frame: &eframe::Frame) {
+    if full_screen(ui.ctx()) {
+        return;
+    }
     let drag = ui.interact(ui.max_rect(), ui.scope_id().with("drag"), egui::Sense::click_and_drag());
     if drag.double_clicked() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized(ui.ctx())));
@@ -54,8 +66,12 @@ pub fn buttons(ui: &mut Ui, bar: egui::Rect) -> egui::Rect {
     use egui::ViewportCommand as V;
     const WIDTH: f32 = 46.0;
     let full = maximized(ui.ctx());
-    let (glyph, hover) = if full { (icon::RESTORE, "Verkleinern") } else { (icon::MAXIMIZE, "Maximieren") };
-    let all = [(icon::CLOSE, "Schließen", V::Close), (glyph, hover, V::Maximized(!full)), (icon::MINIMIZE, "Minimieren", V::Minimized(true))];
+    let size = match full {
+        _ if full_screen(ui.ctx()) => (icon::RESTORE, "Vollbild beenden", V::Fullscreen(false)),
+        true => (icon::RESTORE, "Verkleinern", V::Maximized(false)),
+        false => (icon::MAXIMIZE, "Maximieren", V::Maximized(true)),
+    };
+    let all = [(icon::CLOSE, "Schließen", V::Close), size, (icon::MINIMIZE, "Minimieren", V::Minimized(true))];
     let mut rest = bar;
     for (i, (glyph, hover, command)) in all.into_iter().enumerate() {
         let rect = rest.with_min_x(rest.right() - WIDTH);
@@ -183,22 +199,25 @@ pub fn dispatch_in_front() -> bool {
 }
 
 /// Round corners and a border in the theme's colour, which Windows draws from version 11 on.
+/// It would draw both on a full screen as well.
 fn round(ctx: &egui::Context, frame: &eframe::Frame) -> bool {
-    use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
-    let (id, color) = (egui::Id::unique("round"), theme::border());
-    if let Some((done, ok)) = ctx.data(|d| d.get_temp::<(Color32, bool)>(id))
-        && done == color
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute};
+    let (id, look) = (egui::Id::unique("round"), (theme::border(), full_screen(ctx)));
+    if let Some((done, ok)) = ctx.data(|d| d.get_temp::<((Color32, bool), bool)>(id))
+        && done == look
     {
         return ok;
     }
     let Some(window) = handle(frame) else { return false };
+    let (color, full) = look;
     let bgr = u32::from_le_bytes([color.r(), color.g(), color.b(), 0]);
+    let (corners, border) = if full { (DWMWCP_DONOTROUND, DWMWA_COLOR_NONE) } else { (DWMWCP_ROUND, bgr) };
     let set = |attribute: i32, value: u32| {
         // SAFETY: the window is this process's own, and both attributes are four bytes.
         unsafe { DwmSetWindowAttribute(window as _, attribute as u32, (&raw const value).cast(), 4) == 0 }
     };
-    let ok = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32) && set(DWMWA_BORDER_COLOR, bgr);
-    ctx.data_mut(|d| d.insert_temp(id, (color, ok)));
+    let ok = set(DWMWA_WINDOW_CORNER_PREFERENCE, corners as u32) && set(DWMWA_BORDER_COLOR, border);
+    ctx.data_mut(|d| d.insert_temp(id, (look, ok)));
     ok
 }
 
@@ -208,7 +227,7 @@ pub fn edges(ctx: &egui::Context, frame: &eframe::Frame) {
     use egui::{CursorIcon as C, ResizeDirection as R};
     const EDGE: f32 = 5.0;
     let round = round(ctx, frame);
-    if maximized(ctx) {
+    if maximized(ctx) || full_screen(ctx) {
         return;
     }
     let rect = ctx.content_rect();

@@ -143,6 +143,7 @@ pub mod icon {
     pub const CLOSE: &str = "\u{E4F6}";
     pub const MAXIMIZE: &str = "\u{E45E}";
     pub const RESTORE: &str = "\u{E1CC}";
+    pub const FULL_SCREEN: &str = "\u{E0A2}";
     pub const UPLOAD: &str = "\u{E4C0}";
     pub const BACK: &str = "\u{E058}";
     pub const SIDEBAR: &str = "\u{EC24}";
