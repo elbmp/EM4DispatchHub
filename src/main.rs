@@ -11,6 +11,7 @@ mod gamecfg;
 mod images;
 mod layout;
 mod mods;
+mod multiplayer;
 mod notes;
 mod publish;
 mod season;
@@ -20,6 +21,7 @@ mod submod;
 mod switch;
 mod theme;
 mod toast;
+mod tunnel;
 mod update;
 mod web;
 mod window;
@@ -131,6 +133,7 @@ enum Pick {
 #[derive(Clone, PartialEq)]
 enum Tab {
     Dispatch,
+    Multiplayer,
     /// By mod id, so the page survives a new catalog.
     Submod(String),
     Access,
@@ -144,6 +147,7 @@ impl Tab {
     fn heading(&self) -> (&'static str, &'static str) {
         match self {
             Tab::Dispatch => ("Leitstelle", "Spiel mit der Web-Leitstelle verbinden"),
+            Tab::Multiplayer => ("Mehrspieler", "Zusammen spielen ohne Portfreigabe"),
             Tab::Submod(_) => ("Modifikationen", "Installieren und aktuell halten"),
             Tab::Access => ("Zugänge", "Für Tester: Vorabversionen freischalten"),
             Tab::Publish => ("Veröffentlichen", "Neue Version einer Modifikation hochladen"),
@@ -155,6 +159,7 @@ impl Tab {
     fn icon(&self) -> &'static str {
         match self {
             Tab::Dispatch => icon::HEADSET,
+            Tab::Multiplayer => icon::CREW,
             Tab::Submod(_) => icon::PACKAGE,
             Tab::Access => icon::KEY,
             Tab::Publish => icon::UPLOAD,
@@ -217,6 +222,7 @@ struct AdapterApp {
     checked: (Instant, String),
     // The hub always opens on the dispatch tab: running a round is what it's for.
     tab: Tab,
+    multiplayer: multiplayer::Page,
     publish: publish::Page,
     /// The page was on screen in the frame before.
     publish_shown: bool,
@@ -313,6 +319,7 @@ impl AdapterApp {
             started: Instant::now(),
             checked: (Instant::now(), String::new()),
             tab: if publish { Tab::Publish } else { Tab::Dispatch },
+            multiplayer: multiplayer::Page::new(),
             publish: publish::Page::new(publish),
             publish_shown: false,
             game_cfg: Err(String::new()),
@@ -398,11 +405,13 @@ impl AdapterApp {
         self.checked = (Instant::now(), chrono::Local::now().format("%H:%M").to_string());
     }
 
-    /// Why a downloaded update can't go in right now: the restart would drop the session
-    /// or cut the submod download.
+    /// Why a downloaded update can't go in right now: the restart would drop the session or
+    /// the round of the players, or cut the submod download.
     fn update_blocked(&self) -> Option<&'static str> {
         if self.session.is_some() {
             Some("nach dem Trennen")
+        } else if self.multiplayer.busy() {
+            Some("nach der Mehrspielersitzung")
         } else if self.job.is_some() {
             Some("wenn die Mod fertig installiert ist")
         } else if self.publish.busy() {
@@ -724,6 +733,7 @@ impl AdapterApp {
         });
         ui.add_space(12.0);
         self.nav(ui, Tab::Dispatch, "Leitstelle", false);
+        self.nav(ui, Tab::Multiplayer, "Mehrspieler", false);
         let submods = self.submods.clone();
         let group = if submods.len() == 1 { "Modifikation" } else { "Modifikationen" };
         ui.add_space(12.0);
@@ -1466,6 +1476,7 @@ impl eframe::App for AdapterApp {
                         panel(ui, |ui| self.log(ui));
                     });
                 }
+                Tab::Multiplayer => self.multiplayer.show(ui, left, right),
                 Tab::Submod(_) => {
                     ui.scope_builder(in_rect(left), |ui| self.no_submods(ui));
                 }
