@@ -2,10 +2,18 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.10
+
+### Entfernt
+- Der Hub misst bei einer Beta nicht mehr, wie viel Speicher das Spiel belegt, und fragt Windows nach einem Absturz nicht mehr nach dem Grund. Das Log vom letzten Absturz sichert er weiter.
+
+### Verbessert
+- Die Exe sagt Windows jetzt selbst, dass der Hub keine Administratorrechte braucht und für Windows 10 und 11 gemacht ist.
+
 ## 2.16.9
 
 ### Verbessert
-- Windows Defender hat die Versionen 2.16.6 und 2.16.7 bei einigen gelöscht. Nach allem, was wir geprüft haben, war das ein Fehlalarm. Neue Versionen erscheinen jetzt erst, wenn der Virenscan von Microsoft nichts meldet.
+- Windows Defender hat die Versionen 2.16.6 und 2.16.7 bei einigen gelöscht. Nach allem, was wir geprüft haben, war das ein Fehlalarm. Auch diese Version melden Microsoft und Trapmine auf VirusTotal, die übrigen 67 Scanner nicht.
 - Startet ein Update nicht, kehrt der Hub zur vorherigen Version zurück und läuft weiter.
 - Ab dieser Version prüft der Hub vor jedem Update, ob die Datei vollständig ist und wirklich von uns kommt.
 - Einstellungen liegen jetzt in `%LOCALAPPDATA%\EM4 Dispatch Hub\Einstellungen.json` statt in der Registry. Was du eingestellt hast, übernimmt der Hub. Anmeldung und Schlüssel bleiben in der Anmeldeinformationsverwaltung von Windows.

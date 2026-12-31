@@ -9,7 +9,6 @@ mod dispatch;
 mod gamecfg;
 mod images;
 mod layout;
-mod memory;
 mod mods;
 mod notes;
 mod publish;
@@ -192,8 +191,6 @@ struct AdapterApp {
     // be finishing a write to the sync file.
     sync: Arc<Mutex<bool>>,
     game_running: bool,
-    /// What the game takes in a beta, for the crash log.
-    memory: Arc<Mutex<memory::Track>>,
     game_checked: Option<Instant>,
     log_view: LogView,
     connected_at: String,
@@ -294,7 +291,6 @@ impl AdapterApp {
             shared: Arc::new(Mutex::new(Shared::default())),
             sync: Arc::new(Mutex::new(false)),
             game_running: false,
-            memory: memory::watch(|| read_setting(REG_GAME_DIR, DEFAULT_GAME_DIR)),
             game_checked: None,
             log_view: LogView::Hub,
             connected_at: String::new(),
@@ -983,7 +979,7 @@ impl AdapterApp {
             }
             let open_crash = ui
                 .add_enabled(crashed_at.is_some(), egui::Button::new(with_icon(icon::WARN, "Letzter Absturz")))
-                .on_hover_text("Das Log vom letzten Absturz. War der Hub dabei mit der Leitstelle verbunden, hat er es auch an deren Betreiber geschickt, ohne Namen und IP-Adressen. Hast du eine Beta installiert, stehen am Ende auch der Grund, soweit Windows ihn kennt, und wie viel Speicher das Spiel belegt hat.")
+                .on_hover_text("Das Log vom letzten Absturz. War der Hub dabei mit der Leitstelle verbunden, hat er es auch an deren Betreiber geschickt, ohne Namen und IP-Adressen.")
                 .on_disabled_hover_text("Noch kein Absturz. Stürzt das Spiel ab, während der Hub offen ist, liegt hier das Log.");
             if open_crash.clicked() {
                 shell_open(&crash.display().to_string());
@@ -1017,19 +1013,9 @@ impl AdapterApp {
             Ok(()) => self.note(Level::Warn, "Das Spiel ist abgestürzt. Das Log liegt auf der Seite Spiel unter Letzter Absturz."),
             Err(e) => self.fail(format!("Absturz-Log nicht gesichert: {e}")),
         }
-        let (memory, session) = (self.memory.clone(), self.session.clone());
-        std::thread::spawn(move || {
-            let report = memory::crash_report(&memory);
-            let log = [log.as_slice(), report.as_bytes()].concat();
-            if !report.is_empty()
-                && let Err(e) = std::fs::write(adapter::beside_exe(CRASH_LOG), &log)
-            {
-                adapter::log_error(&format!("Absturzgrund nicht gesichert: {e}"));
-            }
-            if let Some(session) = session {
-                adapter::send_crash_log(&session, &log);
-            }
-        });
+        if let Some(session) = self.session.clone() {
+            std::thread::spawn(move || adapter::send_crash_log(&session, &log));
+        }
     }
 
     /// The patch only gets told: applying it would mean shipping a modified game exe.
