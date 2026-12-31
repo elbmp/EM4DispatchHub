@@ -92,13 +92,15 @@ jobs:
           $scan = .github/virustotal.ps1 -Links $env:LINKS
           "found=$($scan.Found -join ', ')" >> $env:GITHUB_OUTPUT
           if (-not $scan.Clean) { throw "Microsoft's verdict: $($scan.Microsoft)" }
+      # "[draft]" in the message of the tagged commit stops here: built and scanned, but nobody gets it yet.
       - name: Publish
         id: publish
+        if: ${{ !contains(github.event.head_commit.message, '[draft]') }}
         run: gh release edit "${{ github.ref_name }}" --draft=false --latest
       # Posts to the news channel once the release is up; without the secret nothing is posted.
       # "[no discord]" in the message of the tagged commit skips the post.
       - name: Discord
-        if: env.DISCORD_WEBHOOK != ''
+        if: env.DISCORD_WEBHOOK != '' && steps.publish.outcome == 'success'
         shell: pwsh
         run: |
           $tag = '${{ github.ref_name }}'
