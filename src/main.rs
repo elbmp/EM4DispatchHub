@@ -6,6 +6,7 @@ mod cred;
 mod desk;
 mod discord;
 mod dispatch;
+mod game;
 mod gamecfg;
 mod images;
 mod layout;
@@ -48,6 +49,7 @@ const SUBMOD_IDS: [&str; 3] = ["ELBMP", "AUBPlus", "AUBMP_Hypax_Submod"];
 /// The config before the current one, for the switch.
 const REG_LAST_CONFIG: &str = "HubLastConfig";
 const REG_SEASON: &str = "SeasonalEffects";
+const REG_FRAMELESS: &str = "FramelessWindow";
 const REG_MOD_CODES: &str = "ModAccessCodes";
 const REG_MOD_CHANNEL: &str = "ModChannel";
 const REG_NEWS_SEEN: &str = "NewsSeen";
@@ -68,6 +70,8 @@ const STEAM_VALIDATE: &str = "steam://validate/757210";
 /// Where the hub keeps logfile.txt of the last crash: the next game start overwrites the original.
 const CRASH_LOG: &str = "absturz-logfile.txt";
 const RECHECK: Duration = Duration::from_secs(15 * 60);
+/// How long after the start an update still installs on its own. Later the player is busy already.
+const STARTUP: Duration = Duration::from_secs(30);
 const REPAIR_HINT: &str = "Prüft alle Dateien und ersetzt, was fehlt oder abweicht.";
 
 struct Config {
@@ -183,6 +187,9 @@ struct AdapterApp {
     session: Option<Session>,
     desk: desk::Desk,
     seasonal: bool,
+    /// Windowed, the game gets no frame and fills the screen. Beside it what is picked but not saved yet.
+    frameless: bool,
+    frameless_pick: bool,
     /// From `--date`, to look at another season.
     day: Option<chrono::NaiveDate>,
     http: ureq::Agent,
@@ -204,9 +211,8 @@ struct AdapterApp {
     update_busy: Arc<AtomicBool>,
     /// The new version runs on trial, nothing may begin here that its start would cut off.
     restarting: Arc<AtomicBool>,
-    // What the startup check finds installs on its own; later finds wait for a click.
-    update_auto: bool,
-    update_waiting: bool,
+    /// An update found right after this installs on its own; later finds wait for a click.
+    started: Instant,
     /// When the hub and the catalog were last asked, for the next round and the hint.
     checked: (Instant, String),
     // The hub always opens on the dispatch tab: running a round is what it's for.
@@ -281,6 +287,8 @@ impl AdapterApp {
             session: None,
             desk: desk::Desk::load(),
             seasonal: read_setting(REG_SEASON, "1") == "1",
+            frameless: read_setting(REG_FRAMELESS, "0") == "1",
+            frameless_pick: false,
             day: None,
             http: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(10)))
@@ -302,8 +310,7 @@ impl AdapterApp {
             update: Arc::new(Mutex::new(None)),
             update_busy: Arc::default(),
             restarting: Arc::default(),
-            update_auto: false,
-            update_waiting: false,
+            started: Instant::now(),
             checked: (Instant::now(), String::new()),
             tab: if publish { Tab::Publish } else { Tab::Dispatch },
             publish: publish::Page::new(publish),
@@ -348,7 +355,7 @@ impl AdapterApp {
         app.leave_emlst_config();
         app.load_configs();
         app.check_updates();
-        app.update_auto = true;
+        game::keep_frameless();
         app
     }
 
@@ -382,7 +389,6 @@ impl AdapterApp {
         });
         let idle = !self.restarting.load(Ordering::SeqCst) && self.update.lock().unwrap().is_none() && !self.update_busy.swap(true, Ordering::SeqCst);
         if idle {
-            self.update_auto = false;
             let (shared, slot, busy) = (self.shared.clone(), self.update.clone(), self.update_busy.clone());
             std::thread::spawn(move || {
                 *slot.lock().unwrap() = update::fetch(&shared);
@@ -396,11 +402,11 @@ impl AdapterApp {
     /// or cut the submod download.
     fn update_blocked(&self) -> Option<&'static str> {
         if self.session.is_some() {
-            Some("wird nach dem Trennen installiert")
+            Some("nach dem Trennen")
         } else if self.job.is_some() {
-            Some("wird installiert, sobald die Mod fertig ist")
+            Some("wenn die Mod fertig installiert ist")
         } else if self.publish.busy() {
-            Some("wird nach dem Hochladen installiert")
+            Some("nach dem Hochladen")
         } else {
             None
         }
@@ -408,18 +414,10 @@ impl AdapterApp {
 
     fn apply_update(&mut self, clicked: bool) {
         let Some(ready) = self.update.lock().unwrap().clone() else { return };
-        if self.session.is_some() {
-            if !self.update_waiting {
-                self.note(Level::Info, &format!("Version {} geladen, wird nach dem Trennen installiert", ready.version));
-                self.update_waiting = true;
-            }
-            return;
-        }
-        if self.update_blocked().is_some() || !(clicked || self.update_auto || self.update_waiting) {
+        if self.update_blocked().is_some() || !(clicked || self.started.elapsed() < STARTUP) {
             return;
         }
         *self.update.lock().unwrap() = None;
-        self.update_waiting = false;
         self.note(Level::Info, &format!("Version {} wird gestartet", ready.version));
         self.restarting.store(true, Ordering::SeqCst);
         let (shared, restarting) = (self.shared.clone(), self.restarting.clone());
@@ -488,6 +486,7 @@ impl AdapterApp {
             GameCfg::load(dir)
         };
         self.settings = self.game_cfg.as_ref().ok().map(GameCfg::settings);
+        self.frameless_pick = self.frameless;
     }
 
     fn reload_config(&mut self) {
@@ -653,8 +652,7 @@ impl AdapterApp {
         };
         // The folder is quoted only where needed, the game parses its command line itself.
         let folder = if folder.contains(' ') { format!("\"{folder}\"") } else { folder };
-        // Not Command: where EM4 is set to run as administrator, it fails unless the hub runs as one too.
-        if let Err(e) = shell_run(&exe.display().to_string(), &format!("-game -mod {folder}"), &self.game_dir) {
+        if let Err(e) = game::start(&exe, &format!("-game -mod {folder}"), Path::new(&self.game_dir)) {
             self.fail(format!("{} lässt sich nicht starten: {e}", exe.display()));
         }
     }
@@ -866,7 +864,7 @@ impl AdapterApp {
                 if let Some(version) = hub_update {
                     let blocked = self.update_blocked();
                     let hover = match blocked {
-                        Some(why) => format!("Version {version} ist geladen und {why}."),
+                        Some(when) => format!("Version {version} ist geladen. Installieren kannst du sie {when}."),
                         None => format!("Version {version} installieren. Der Hub startet neu."),
                     };
                     let button = chip(line(icon::DOWNLOAD, theme::WARN_TEXT, &format!("Hub-Update {version}")));
@@ -912,7 +910,7 @@ impl AdapterApp {
         if running {
             ui.label(RichText::new("Ändern geht erst, wenn das Spiel beendet ist.").color(theme::dim()));
         }
-        let changed = *s != stored;
+        let changed = *s != stored || self.frameless_pick != self.frameless;
         let (mut save, mut reset) = (false, false);
         ui.add_enabled_ui(!running, |ui| {
             ui.spacing_mut().interact_size.y = 20.0;
@@ -922,9 +920,11 @@ impl AdapterApp {
                 ui.label(with_icon(icon::MONITOR, "Auflösung"));
                 resolution_combo(ui, s);
                 ui.end_row();
+                ui.label("Anzeige");
+                display_combo(ui, s, &mut self.frameless_pick);
+                ui.end_row();
                 ui.label("");
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut s.fullscreen, "Vollbild").on_hover_cursor(egui::CursorIcon::PointingHand);
                     ui.checkbox(&mut s.shadows, "Schatten").on_hover_cursor(egui::CursorIcon::PointingHand);
                 });
                 ui.end_row();
@@ -950,12 +950,15 @@ impl AdapterApp {
         });
         if reset {
             self.settings = Some(stored);
+            self.frameless_pick = self.frameless;
         } else if save
             && let (Ok(cfg), Some(s)) = (&mut self.game_cfg, &self.settings)
         {
             cfg.apply(s);
             match cfg.save() {
                 Ok(()) => {
+                    self.frameless = self.frameless_pick;
+                    write_setting(REG_FRAMELESS, if self.frameless { "1" } else { "0" });
                     self.copied = Some(("cfg", Instant::now()));
                     ui.ctx().request_repaint_after(Duration::from_millis(1600));
                 }
@@ -1279,11 +1282,33 @@ fn shade(ui: &Ui, rect: egui::Rect, across: bool, stops: &[(f32, Color32)]) {
     ui.painter().add(mesh);
 }
 
-/// Lists every common size, plus the screen's own and whatever the config holds now.
-fn resolution_combo(ui: &mut Ui, s: &mut Settings) {
+fn screen_size() -> (u32, u32) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
     // SAFETY: no arguments to get wrong, returns 0 on failure.
-    let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32) };
+    unsafe { (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32) }
+}
+
+/// Full screen, window, or a window the hub takes the frame off. The game itself only knows the
+/// first two.
+fn display_combo(ui: &mut Ui, s: &mut Settings, frameless: &mut bool) {
+    const MODES: [(&str, bool, bool); 3] = [("Vollbild", true, false), ("Fenster", false, false), ("Randloses Fenster", false, true)];
+    let shown = MODES[if s.fullscreen { 0 } else if *frameless { 2 } else { 1 }].0;
+    egui::ComboBox::from_id_salt("display").width(200.0).selected_text(shown).show_ui(ui, |ui| {
+        for (label, fullscreen, no_frame) in MODES {
+            if ui.selectable_label(shown == label, label).clicked() {
+                (s.fullscreen, *frameless) = (fullscreen, no_frame);
+                if no_frame && screen_size().0 > 0 {
+                    (s.xres, s.yres) = screen_size();
+                }
+            }
+        }
+    }).response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Randlos füllt das Spiel den Bildschirm und du wechselst ohne Umschalten zu anderen Fenstern. Der Hub muss dafür offen sein, minimiert reicht.");
+}
+
+/// Lists every common size, plus the screen's own and whatever the config holds now.
+fn resolution_combo(ui: &mut Ui, s: &mut Settings) {
+    let screen = screen_size();
     let mut sizes = vec![(1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
     for size in [screen, (s.xres, s.yres)] {
         if size.0 > 0 && !sizes.contains(&size) {
@@ -1327,6 +1352,8 @@ impl eframe::App for AdapterApp {
         if self.game_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             let was_running = self.game_running;
             self.game_running = adapter::game_running();
+            let windowed = self.game_cfg.as_ref().is_ok_and(|cfg| !cfg.settings().fullscreen);
+            game::FRAMELESS.store(self.frameless && windowed, Ordering::Relaxed);
             self.game_checked = Some(Instant::now());
             if was_running && !self.game_running {
                 self.load_game();
