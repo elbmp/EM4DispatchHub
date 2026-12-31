@@ -12,8 +12,8 @@ use serde_json::Value;
 use crate::adapter::{Level, Shared, log_error};
 use crate::mods::{Release, sha256_reader};
 
-const LATEST: &str = "https://api.github.com/repos/itshypax/EM4DispatchHub/releases/latest";
-const RELEASES: &str = "https://api.github.com/repos/itshypax/EM4DispatchHub/releases?per_page=50";
+const LATEST: &str = "https://api.github.com/repos/elbmp/EM4DispatchHub/releases/latest";
+const RELEASES: &str = "https://api.github.com/repos/elbmp/EM4DispatchHub/releases?per_page=50";
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 /// Belongs to the secret UPDATE_KEY that release.yml signs with. Without the matching key no hub
 /// takes an update any more, so a new one has to go out in a version signed with the old one.

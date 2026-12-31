@@ -2,6 +2,15 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.11
+
+### Neu
+- EM4 startet aus dem Hub ohne Administratorrechte, wenn du in den Spielordner schreiben darfst. Den XP-Modus, den viele für EM4 eingestellt haben, ersetzt der Hub beim Start durch Einstellungen, die keine Rechte verlangen. An deinen Windows-Einstellungen ändert er nichts.
+- Unter Spiel gibt es bei der Anzeige jetzt „Randloses Fenster“: EM4 füllt den Bildschirm, und du wechselst ohne Umschalten zu anderen Fenstern. Der Hub muss dabei offen sein, minimiert reicht.
+
+### Verbessert
+- Updates installiert der Hub nur noch direkt beim Start von selbst. Findet er später eins, zeigt er oben den Knopf „Hub-Update“ und wartet auf dich.
+
 ## 2.16.10
 
 ### Entfernt
