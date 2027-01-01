@@ -256,13 +256,17 @@ pub fn progress(ui: &mut Ui, width: f32, share: Option<f32>, step: &str, numbers
     }
 }
 
-/// egui's own spinner redraws the window as fast as the screen allows.
 pub fn spinner(ui: &mut Ui, size: f32) {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, "Bitte warten"));
+    spin(ui, rect, bright());
+}
+
+/// egui's own spinner redraws the window as fast as the screen allows.
+pub fn spin(ui: &Ui, rect: Rect, color: Color32) {
     let turn = crate::season::motion(ui.ctx(), 0.033).unwrap_or(0.0) * std::f64::consts::TAU / 1.2;
-    let arc = (0..=20).map(|i| rect.center() + Vec2::angled((turn % std::f64::consts::TAU) as f32 + i as f32 * 0.22) * (size / 2.0 - 2.0));
-    ui.painter().line(arc.collect(), Stroke::new(2.5, bright()));
+    let arc = (0..=20).map(|i| rect.center() + Vec2::angled((turn % std::f64::consts::TAU) as f32 + i as f32 * 0.22) * (rect.width() / 2.0 - 2.0));
+    ui.painter().line(arc.collect(), Stroke::new(2.5, color));
 }
 
 pub fn visuals() -> egui::Visuals {

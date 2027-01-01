@@ -68,10 +68,21 @@ impl AdapterApp {
                         .desired_width((ui.available_width() - button - 30.0).max(60.0));
                     ui.add(field);
                 });
-            let label = RichText::new(with_icon(icon::CONNECT, if waiting { "Code kommt gleich" } else { "Code anfordern" })).size(15.0).color(theme::ON_PRIMARY);
-            let request = egui::Button::new(label).fill(theme::PRIMARY).corner_radius(6).min_size(vec2(ui.available_width(), 46.0));
-            let hover = if waiting { "Der Hub wartet auf die Antwort der Leitstelle." } else { "Für einen Code fehlt noch Spielordner oder Config." };
-            if ui.add_enabled(self.ready() && !waiting, request).on_disabled_hover_text(hover).clicked() {
+            let size = vec2(ui.available_width(), 46.0);
+            let label = |text: String| RichText::new(text).size(15.0).color(theme::ON_PRIMARY);
+            if waiting {
+                // Not disabled: that fades the button, and then it looks dead instead of busy.
+                let turning = egui::IdSalt::new("turning");
+                let busy = egui::Button::new((egui::Atom::custom(turning, Vec2::splat(18.0)), label("Code wird erstellt".into())));
+                let busy = busy.sense(egui::Sense::hover()).fill(theme::PRIMARY).corner_radius(6).min_size(size).atom_ui(ui);
+                if let Some(rect) = busy.rect(turning) {
+                    theme::spin(ui, rect, theme::ON_PRIMARY);
+                }
+                return;
+            }
+            let request = egui::Button::new(label(with_icon(icon::CONNECT, "Code anfordern"))).fill(theme::PRIMARY).corner_radius(6).min_size(size);
+            let hover = "Für einen Code fehlt noch Spielordner oder Config.";
+            if ui.add_enabled(self.ready(), request).on_disabled_hover_text(hover).clicked() {
                 // the .cfg may have changed since the hub started; poll_wrong_mod skips this to keep its server
                 self.reload_config();
                 self.request_token(None, false, None);
@@ -174,7 +185,7 @@ impl AdapterApp {
         }
         if self.session.is_none() {
             if self.request.is_some() {
-                return (theme::WARN, "Code angefordert".into(), "Die Leitstelle antwortet gleich.".into());
+                return (theme::WARN, "Code wird erstellt".into(), "Der Hub wartet auf die Leitstelle.".into());
             }
             return (theme::OFF, "Nicht verbunden".into(), "Fordere einen Code an und starte dann das Spiel.".into());
         }
