@@ -1,8 +1,8 @@
-//! Starts the game and takes the frame off its window.
+//! Starts the game, sets its compatibility mode and takes the frame off its window.
 
 use std::io;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -13,10 +13,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_STYLE, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongW, SetWindowPos, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
 };
+use winreg::RegKey;
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
-/// What the XP mode gives EM4, without the administrator rights it asks for. The "!" sets aside
-/// what Windows has stored for the exe.
-const XP_WITHOUT_ADMIN: &str = "! HIGHDPIAWARE WINSRV03SP1 WINXPSP3VERSIONLIE DXMAXIMIZEDWINDOWEDMODE FIXDISPLAYCHANGEREFRESHRATE";
+use crate::settings::{read_setting, write_setting};
+
+/// What the XP mode gives EM4, without the administrator rights it asks for. Players have it in
+/// their registry: under another text the hub no longer knows its entry and can't take it back.
+const XP_WITHOUT_ADMIN: &str = "HIGHDPIAWARE WINSRV03SP1 WINXPSP3VERSIONLIE DXMAXIMIZEDWINDOWEDMODE FIXDISPLAYCHANGEREFRESHRATE";
+/// The compatibility settings Windows stores for an exe, named by its full path.
+const LAYERS: &str = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
+/// Those of them that make Windows ask for administrator rights.
+const ASKING: [&str; 5] = ["WIN95", "WIN98", "WINXPSP2", "WINXPSP3", "RUNASADMIN"];
 const ELEVATION_REQUIRED: i32 = 740;
 /// The smallest screen EM4 has is 1024 wide, its message boxes stay as they are.
 const GAME_WIDTH: i32 = 1000;
@@ -34,7 +42,8 @@ pub fn start(exe: &Path, args: &str, dir: &Path) -> io::Result<()> {
     let refused = |r: &io::Result<()>| matches!(r, Err(e) if e.raw_os_error() == Some(ELEVATION_REQUIRED));
     let mut result = run(None);
     if refused(&result) && writable(dir) {
-        result = run(Some(XP_WITHOUT_ADMIN));
+        // The "!" sets aside what Windows has stored for the exe.
+        result = run(Some(&format!("! {XP_WITHOUT_ADMIN}")));
     }
     if refused(&result) {
         return crate::shell_run(&exe.display().to_string(), args, &dir.display().to_string());
@@ -43,11 +52,81 @@ pub fn start(exe: &Path, args: &str, dir: &Path) -> io::Result<()> {
 }
 
 /// In "C:\Program Files" Windows would put the game's files elsewhere, where the hub doesn't find them.
-fn writable(dir: &Path) -> bool {
+pub fn writable(dir: &Path) -> bool {
     let probe = dir.join(format!("em4dispatchhub-{}.tmp", std::process::id()));
     let ok = std::fs::write(&probe, b"").is_ok();
     let _ = std::fs::remove_file(&probe);
     ok
+}
+
+/// How the game starts outside the hub, from Steam or a shortcut.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Compat {
+    WithoutAdmin,
+    Asks,
+    /// Asks because of a setting for all users, which only an administrator can change.
+    AsksAllUsers,
+    NoXp,
+}
+
+pub fn compat(exe: &Path) -> Compat {
+    let stored = |root| RegKey::predef(root).open_subkey(LAYERS).ok().and_then(|key| layers(&key, exe));
+    compat_of(stored(HKEY_CURRENT_USER).as_deref(), stored(HKEY_LOCAL_MACHINE).as_deref())
+}
+
+fn compat_of(user: Option<&str>, all_users: Option<&str>) -> Compat {
+    let asks = |value: Option<&str>| value.is_some_and(|v| v.split_whitespace().any(|layer| ASKING.contains(&layer)));
+    if asks(all_users) {
+        Compat::AsksAllUsers
+    } else if user == Some(&entry()) {
+        Compat::WithoutAdmin
+    } else if asks(user) {
+        Compat::Asks
+    } else {
+        Compat::NoXp
+    }
+}
+
+fn entry() -> String {
+    format!("~ {XP_WITHOUT_ADMIN}")
+}
+
+/// Steam gives its own folder with forward slashes, Windows looks the exe up with backslashes.
+fn value_name(exe: &Path) -> PathBuf {
+    std::path::absolute(exe).unwrap_or_else(|_| exe.into())
+}
+
+fn layers(key: &RegKey, exe: &Path) -> Option<String> {
+    key.get_value(value_name(exe)).ok()
+}
+
+/// Stores the XP mode without administrator rights for the exe, or puts back what was there before.
+pub fn set_compat(exe: &Path, on: bool) -> io::Result<()> {
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(LAYERS)?;
+    let setting = format!("CompatBefore {}", value_name(exe).display().to_string().to_lowercase());
+    if !on {
+        return restore(&key, exe, &read_setting(&setting, ""));
+    }
+    let before = layers(&key, exe).unwrap_or_default();
+    if before == entry() {
+        return Ok(());
+    }
+    write_setting(&setting, &before);
+    if read_setting(&setting, "") != before {
+        return Err(io::Error::other("die bisherige Einstellung ließ sich nicht sichern"));
+    }
+    key.set_value(value_name(exe), &entry())
+}
+
+/// Leaves an entry alone that someone has changed in Windows since.
+fn restore(key: &RegKey, exe: &Path, before: &str) -> io::Result<()> {
+    if layers(key, exe) != Some(entry()) {
+        Ok(())
+    } else if before.is_empty() {
+        key.delete_value(value_name(exe))
+    } else {
+        key.set_value(value_name(exe), &before)
+    }
 }
 
 /// Whether the windowed game is to fill its screen without a frame.
@@ -106,5 +185,41 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir(&dir).unwrap();
         assert!(!writable(&dir), "a folder that isn't there can't be written to");
+    }
+
+    #[test]
+    fn the_compat_state_follows_what_windows_has_stored() {
+        let ours = entry();
+        assert_eq!(compat_of(None, None), Compat::NoXp);
+        assert_eq!(compat_of(Some("~ HIGHDPIAWARE"), None), Compat::NoXp);
+        assert_eq!(compat_of(Some("~ HIGHDPIAWARE WINXPSP3"), None), Compat::Asks);
+        assert_eq!(compat_of(Some("RUNASADMIN"), None), Compat::Asks);
+        assert_eq!(compat_of(Some(&ours), None), Compat::WithoutAdmin, "WINXPSP3VERSIONLIE doesn't ask");
+        assert_eq!(compat_of(Some(&ours), Some("~ WINXPSP3")), Compat::AsksAllUsers);
+    }
+
+    #[test]
+    fn taking_the_compat_entry_back_restores_what_was_there() {
+        let dir = std::env::temp_dir().join(format!("em4dispatchhub-compat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A registry of its own in a file, so the test stays out of the user's.
+        let key = RegKey::load_app_key(dir.join("test.dat"), false).unwrap();
+        let (steam, exe) = (Path::new("g:/Spiele/EM4/Em4.exe"), Path::new(r"G:\Spiele\EM4\Em4.exe"));
+        let set = |value: &str| key.set_value(exe, &value).unwrap();
+
+        set(&entry());
+        assert_eq!(layers(&key, steam), Some(entry()), "slashes and case don't matter");
+        restore(&key, steam, "~ HIGHDPIAWARE WINXPSP3").unwrap();
+        assert_eq!(layers(&key, exe).as_deref(), Some("~ HIGHDPIAWARE WINXPSP3"));
+
+        set(&entry());
+        restore(&key, exe, "").unwrap();
+        assert_eq!(layers(&key, exe), None);
+
+        set("~ WIN7RTM");
+        restore(&key, exe, "").unwrap();
+        assert_eq!(layers(&key, exe).as_deref(), Some("~ WIN7RTM"), "changed in Windows since");
+        drop(key);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

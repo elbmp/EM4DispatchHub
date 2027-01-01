@@ -2,6 +2,11 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.12
+
+### Neu
+- Auf der Seite Spiel gibt es die Karte „Start ohne Adminabfrage“. Ein Klick trägt den XP-Modus so in Windows ein, dass EM4 auch über Steam oder die Verknüpfung ohne Administratorrechte startet. „Zurücknehmen“ stellt deine vorige Einstellung wieder her.
+
 ## 2.16.11
 
 ### Neu

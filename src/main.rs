@@ -235,6 +235,10 @@ struct AdapterApp {
     settings: Option<Settings>,
     exe_info: Option<setup::ExeInfo>,
     gui: Option<setup::Gui>,
+    compat: Option<game::Compat>,
+    compat_failed: bool,
+    /// The player may write to the game folder, without that EM4 needs administrator rights.
+    game_writable: bool,
     /// Elbstadt's own interface: in the game's `Data` or not, and whether the player wants it there.
     layout: bool,
     layout_wanted: bool,
@@ -330,6 +334,9 @@ impl AdapterApp {
             settings: None,
             exe_info: None,
             gui: None,
+            compat: None,
+            compat_failed: false,
+            game_writable: false,
             layout: false,
             layout_wanted: read_setting(REG_LAYOUT, "1") != "0",
             narrow: read_setting(REG_NARROW, "0") == "1",
@@ -488,7 +495,11 @@ impl AdapterApp {
     /// quits, because it writes its config on the way out.
     fn load_game(&mut self) {
         let dir = Path::new(&self.game_dir);
-        self.exe_info = setup::game_exe(dir).and_then(|exe| setup::exe_info(&exe));
+        let exe = setup::game_exe(dir);
+        self.exe_info = exe.as_deref().and_then(setup::exe_info);
+        self.compat = exe.as_deref().map(game::compat);
+        self.compat_failed = false;
+        self.game_writable = exe.is_some() && game::writable(dir);
         self.gui = setup::is_game_dir(dir).then(|| setup::gui_state(dir));
         self.layout = layout::active(dir);
         self.game_cfg = if matches!(self.game_dir_state, Pick::Ok) && !dir.join(gamecfg::FILE).is_file() {
@@ -1100,6 +1111,17 @@ impl AdapterApp {
         });
     }
 
+    fn set_compat(&mut self, on: bool) {
+        let Some(exe) = setup::game_exe(Path::new(&self.game_dir)) else { return };
+        let result = game::set_compat(&exe, on);
+        self.compat = Some(game::compat(&exe));
+        self.compat_failed = result.is_err();
+        match result {
+            Ok(()) => self.note(Level::Good, if on { "XP-Modus ohne Adminabfrage eingetragen" } else { "XP-Modus zurückgenommen, die vorige Einstellung gilt wieder" }),
+            Err(e) => self.fail(format!("XP-Modus: {e}")),
+        }
+    }
+
     pub fn set_layout(&mut self, on: bool) {
         let game = Path::new(&self.game_dir);
         let result = match self.layout_source() {
@@ -1223,15 +1245,69 @@ fn columns(rect: egui::Rect, share: f32) -> (egui::Rect, egui::Rect) {
     (rect.with_max_x(split), rect.with_min_x(split + GAP))
 }
 
-/// A panel over the background, with a small heading.
-fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    panel(ui, |ui| {
-        ui.label(RichText::new(title).size(14.5).family(theme::semibold()).color(theme::STRONG));
-        add(ui);
+/// Some(true) to store the XP mode without the prompt, Some(false) to take it back.
+fn compat_card(ui: &mut Ui, state: game::Compat, writable: bool, failed: bool) -> Option<bool> {
+    use game::Compat;
+    let warn = (icon::WARN, theme::WARN);
+    let ((glyph, color), title, detail, action) = match state {
+        _ if failed => (
+            (icon::BAD, theme::BAD),
+            "Das hat nicht geklappt",
+            "Windows hat die Änderung nicht übernommen. Deine bisherige Einstellung gilt weiter.",
+            Some((state != Compat::WithoutAdmin, "Noch einmal versuchen")),
+        ),
+        Compat::AsksAllUsers => (
+            warn,
+            "Windows fragt bei jedem Start nach",
+            "Die Kompatibilität ist für alle Benutzer eingestellt, das kann der Hub nicht ändern. Nimm die Haken in den Eigenschaften der Spiel-Exe \
+             unter „Kompatibilität“, „Einstellungen für alle Benutzer ändern“ heraus.",
+            None,
+        ),
+        Compat::WithoutAdmin => (
+            (icon::GOOD, theme::GOOD),
+            "XP-Modus an, ohne Abfrage",
+            "Gilt ab dem nächsten Start von EM4. Im Windows-Reiter „Kompatibilität“ bitte nichts ändern, sonst ist der Eintrag weg.",
+            Some((false, "Zurücknehmen")),
+        ),
+        _ if !writable => (
+            warn,
+            "Hier geht es nicht ohne Adminrechte",
+            "Im Spielordner darfst du nicht schreiben. Ohne Adminrechte würde Windows Spielstände und Log an einen anderen Ort legen. \
+             In einem anderen Ordner, zum Beispiel einer zweiten Steam-Bibliothek, geht es.",
+            None,
+        ),
+        Compat::Asks => (
+            warn,
+            "Windows fragt bei jedem Start nach",
+            "Das liegt an der Kompatibilität, meist am XP-Modus. Der Hub kann ihn so eintragen, dass die Abfrage wegfällt, auch beim Start über Steam oder die Verknüpfung.",
+            Some((true, "Abfrage abschalten")),
+        ),
+        Compat::NoXp => (
+            warn,
+            "XP-Modus ist nicht eingestellt",
+            "Viele stellen ihn für EM4 ein. Der Hub trägt ihn so ein, dass Windows nicht nach Adminrechten fragt.",
+            Some((true, "XP-Modus eintragen")),
+        ),
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(glyph).size(20.0).color(color));
+        ui.label(RichText::new(title).size(14.5).color(theme::STRONG));
     });
+    ui.add(egui::Label::new(RichText::new(detail).size(12.5).color(theme::dim())).wrap());
+    let (on, label) = action?;
+    let button = if on { egui::Button::new(RichText::new(label).color(theme::ON_PRIMARY)).fill(theme::PRIMARY) } else { egui::Button::new(label) };
+    ui.add(button).clicked().then_some(on)
 }
 
-fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+/// A panel over the background, with a small heading.
+fn card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    panel(ui, |ui| {
+        ui.label(RichText::new(title).size(14.5).family(theme::semibold()).color(theme::STRONG));
+        add(ui)
+    })
+}
+
+fn panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let shown = egui::Frame::new()
         .fill(theme::card().gamma_multiply(0.95))
         .stroke(Stroke::new(1.0, theme::border()))
@@ -1240,9 +1316,10 @@ fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 10.0;
-            add(ui);
+            add(ui)
         });
     season::mark(ui, shown.response.rect, season::Part::Card);
+    shown.inner
 }
 
 fn dot(ui: &mut Ui, color: Color32) {
@@ -1387,6 +1464,8 @@ impl eframe::App for AdapterApp {
                 self.gui = Some(setup::gui_state(Path::new(&self.game_dir)));
             }
             self.layout = layout::active(Path::new(&self.game_dir));
+            // Or the player's own change in Windows.
+            self.compat = setup::game_exe(Path::new(&self.game_dir)).map(|exe| game::compat(&exe));
         }
         if self.checked.0.elapsed() >= RECHECK {
             self.check_updates();
@@ -1506,6 +1585,12 @@ impl eframe::App for AdapterApp {
                         egui::ScrollArea::vertical().id_salt("game_left").show(ui, |ui| {
                             card(ui, "Ordner und Config", |ui| self.paths(ui));
                             card(ui, "Speicher-Patch und GUI", |ui| self.game_checks(ui));
+                            if let Some(state) = self.compat {
+                                let clicked = card(ui, "Start ohne Adminabfrage", |ui| compat_card(ui, state, self.game_writable, self.compat_failed));
+                                if let Some(on) = clicked {
+                                    self.set_compat(on);
+                                }
+                            }
                             card(ui, "Spieldateien", |ui| self.steam_check(ui));
                             card(ui, "Logs", |ui| self.logs(ui));
                             card(ui, "Hub", |ui| {
