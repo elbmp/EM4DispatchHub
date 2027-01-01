@@ -176,9 +176,19 @@ type StatusRow = (Color32, &'static str, String, &'static str);
 
 type LoginSlot = Arc<Mutex<Option<Result<discord::Login, String>>>>;
 
+/// A code on its way from the server, and what happens once it is there.
+struct Request {
+    answer: Arc<Mutex<Option<Result<adapter::Code, String>>>>,
+    resume: Option<adapter::Resume>,
+    start_game: bool,
+    /// After `poll_wrong_mod`: the note to write, and whether the round has to start anew.
+    switched: Option<(String, bool)>,
+}
+
 struct AdapterApp {
     pin: String,
     token: String,
+    request: Option<Request>,
     game_dir: String,
     game_dir_state: Pick,
     config_path: String,
@@ -279,6 +289,7 @@ impl AdapterApp {
         let mut app = AdapterApp {
             pin: String::new(),
             token: String::new(),
+            request: None,
             game_dir: read_setting(REG_GAME_DIR, DEFAULT_GAME_DIR),
             game_dir_state: Pick::Missing,
             config_path: read_setting(REG_CONFIG, &settings::emlst_config().unwrap_or_else(|| "config.cfg".into())),
@@ -401,7 +412,7 @@ impl AdapterApp {
     /// Why a downloaded update can't go in right now: the restart would drop the session
     /// or cut the submod download.
     fn update_blocked(&self) -> Option<&'static str> {
-        if self.session.is_some() {
+        if self.session.is_some() || self.request.is_some() {
             Some("nach dem Trennen")
         } else if self.job.is_some() {
             Some("wenn die Mod fertig installiert ist")
@@ -512,9 +523,8 @@ impl AdapterApp {
         matches!(self.game_dir_state, Pick::Ok) && self.config.is_some()
     }
 
-    // shortcut: runs on the UI thread, the window freezes for up to the 10 s timeout
-    // when the server hangs. Move it to a thread if that turns out to happen.
-    fn request_token(&mut self, resume: Option<adapter::Resume>) {
+    /// The answer comes through `poll_request`.
+    fn request_token(&mut self, resume: Option<adapter::Resume>, start_game: bool, switched: Option<(String, bool)>) {
         let Some(config) = &self.config else { return };
         let mut body = config.raw["request_data"].clone();
         if !body.is_object() {
@@ -523,16 +533,44 @@ impl AdapterApp {
         if !self.pin.is_empty() {
             body["pin"] = Value::String(self.pin.clone());
         }
-        let api = Api::detect(&self.http, &config.api, &plain(&config.mod_id));
-        match api.call(&self.http, "session_create", "", Some(&body)) {
-            Ok(res) => match res["session_token"].as_str() {
-                Some(token) => {
-                    self.token = token.to_string();
-                    self.start(api, resume);
-                }
-                None => self.fail(format!("Kein Code erhalten: {res}")),
-            },
-            Err(e) => self.fail(format!("Code anfordern fehlgeschlagen: {e}")),
+        let initial = config.raw.get("initial_data").filter(|v| v.is_object()).cloned().map(|mut initial| {
+            initial["mod_id"] = config.mod_id.clone();
+            initial
+        });
+        let (http, server, mod_id) = (self.http.clone(), config.api.clone(), plain(&config.mod_id));
+        let answer = Arc::new(Mutex::new(None));
+        self.request = Some(Request { answer: answer.clone(), resume, start_game, switched });
+        std::thread::spawn(move || {
+            let result = adapter::request_code(&http, &server, &mod_id, &body, initial.as_ref());
+            *answer.lock().unwrap() = Some(result);
+        });
+    }
+
+    fn poll_request(&mut self) {
+        let Some(answer) = self.request.as_ref().and_then(|r| r.answer.lock().unwrap().take()) else { return };
+        let Some(request) = self.request.take() else { return };
+        let code = match answer {
+            Ok(code) => code,
+            Err(e) => return self.fail(e),
+        };
+        self.token = code.token;
+        self.start(code.api, request.resume);
+        if self.session.is_none() {
+            return self.token.clear();
+        }
+        if let Some(e) = code.sync_error {
+            self.fail(format!("Startdaten senden fehlgeschlagen: {e}"));
+        }
+        if let Some((text, late)) = request.switched {
+            let text = format!("{text}, neuer Code: {}", self.token);
+            if late {
+                self.note(Level::Warn, &format!("{text}. Bitte die Runde neu starten, die Mod sucht die Leitstelle nur beim Rundenstart."));
+            } else {
+                self.note(Level::Good, &text);
+            }
+        }
+        if request.start_game {
+            self.run_game(None);
         }
     }
 
@@ -559,13 +597,6 @@ impl AdapterApp {
         self.connected_at = chrono::Local::now().format("%H:%M").to_string();
         self.note(Level::Good, "Code erhalten");
 
-        if let Some(initial) = config.raw.get("initial_data").filter(|v| v.is_object()) {
-            let mut initial = initial.clone();
-            initial["mod_id"] = config.mod_id.clone();
-            if let Err(e) = session.api.sync(&self.http, &self.token, &initial) {
-                self.fail(format!("Startdaten senden fehlgeschlagen: {e}"));
-            }
-        }
         if session.resume.is_some() {
             session.set_round(true);
         }
@@ -603,16 +634,8 @@ impl AdapterApp {
         }
         self.disconnect();
         let late = wrong.resume.is_none();
-        self.request_token(wrong.resume);
-        if self.session.is_none() {
-            return;
-        }
-        let switched = format!("Im Spiel läuft {running}, die Config gehörte zu {old}. Config umgestellt, neuer Code: {}", self.token);
-        if late {
-            self.note(Level::Warn, &format!("{switched}. Bitte die Runde neu starten, die Mod sucht die Leitstelle nur beim Rundenstart."));
-        } else {
-            self.note(Level::Good, &switched);
-        }
+        let switched = format!("Im Spiel läuft {running}, die Config gehörte zu {old}. Config umgestellt");
+        self.request_token(wrong.resume, false, Some((switched, late)));
     }
 
     fn disconnect(&mut self) {
@@ -1373,7 +1396,11 @@ impl eframe::App for AdapterApp {
             ui.disable();
         }
         self.poll_submods();
+        self.poll_request();
         self.poll_wrong_mod();
+        if self.request.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
         if let Some(result) = self.publish.poll(self.login.as_deref(), self.game_running) {
             match &result {
                 Ok(text) => {

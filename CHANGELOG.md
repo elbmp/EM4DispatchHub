@@ -10,6 +10,7 @@ Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der
 
 ### Verbessert
 - Updates installiert der Hub nur noch direkt beim Start von selbst. Findet er später eins, zeigt er oben den Knopf „Hub-Update“ und wartet auf dich.
+- Beim Anfordern eines Codes friert das Fenster nicht mehr ein, wenn der Server langsam antwortet.
 
 ## 2.16.10
 

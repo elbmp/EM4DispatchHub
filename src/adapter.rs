@@ -384,6 +384,25 @@ pub enum Api {
     Legacy(String),
 }
 
+/// What `request_code` brings back.
+#[derive(Debug, PartialEq)]
+pub struct Code {
+    pub api: Api,
+    pub token: String,
+    /// The code is good, only the start data did not get through.
+    pub sync_error: Option<String>,
+}
+
+/// Opens a session and sends the config's start data. Up to three requests of 10 s each,
+/// so never on the UI thread.
+pub fn request_code(http: &ureq::Agent, server: &str, mod_id: &str, body: &Value, initial: Option<&Value>) -> Result<Code, String> {
+    let api = Api::detect(http, server, mod_id);
+    let res = api.call(http, "session_create", "", Some(body)).map_err(|e| format!("Code anfordern fehlgeschlagen: {e}"))?;
+    let token = res["session_token"].as_str().ok_or_else(|| format!("Kein Code erhalten: {res}"))?.to_string();
+    let sync_error = initial.and_then(|data| api.sync(http, &token, data).err()).map(|e| e.to_string());
+    Ok(Code { api, token, sync_error })
+}
+
 /// The mods AUBLst serves through adapter API v2; every other mod stays on v1.
 const V2_MODS: [&str; 2] = ["ELBMP", "AUBPlus"];
 
@@ -1541,6 +1560,22 @@ mod tests {
             requests
         });
         (url, server)
+    }
+
+    #[test]
+    fn a_code_counts_even_when_the_start_data_fails() {
+        let caps = ("200 OK", r#"{"adapter_api":1}"#);
+        let made = ("200 OK", r#"{"session_token":"abcd"}"#);
+        let (url, server) = serve(vec![caps, made, ("500 Internal Server Error", r#"{"error":"kaputt"}"#)]);
+        let code = request_code(&agent(), &url, "AUBMP", &json!({ "pin": "1" }), Some(&json!({ "mod_id": "AUBMP" }))).unwrap();
+        assert_eq!((code.token.as_str(), matches!(code.api, Api::V1(_)), code.sync_error.is_some()), ("abcd", true, true));
+        let requests = server.join().unwrap();
+        assert!(requests[1].contains(r#""pin": "1""#) && requests[2].contains("Bearer abcd"), "{requests:?}");
+
+        let (url, server) = serve(vec![caps, ("403 Forbidden", r#"{"error":"PIN fehlt"}"#)]);
+        let e = request_code(&agent(), &url, "AUBMP", &json!({}), None).unwrap_err();
+        assert!(e.starts_with("Code anfordern fehlgeschlagen") && e.contains("PIN fehlt"), "{e}");
+        server.join().unwrap();
     }
 
     #[test]
