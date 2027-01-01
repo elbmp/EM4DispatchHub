@@ -38,6 +38,8 @@ impl AdapterApp {
 
     /// The one place the config changes, so the switch always knows the way back.
     pub fn set_config(&mut self, path: &Path) {
+        // A code still on its way belongs to the config before.
+        self.request = None;
         let old = self.config_file();
         if self.config.is_some() && !same_path(&old, path) {
             self.last_config = old;
@@ -148,10 +150,7 @@ impl AdapterApp {
             self.ask = None;
             self.disconnect();
             self.change(&path);
-            self.request_token(None);
-            if start && self.session.is_some() {
-                self.run_game(None);
-            }
+            self.request_token(None, start, None);
         }
     }
 
