@@ -1120,10 +1120,10 @@ fn send_log(s: &Session) {
 /// A crash shows at the end of the log; the server takes at most 3 MB.
 const CRASH_LOG_TAIL: usize = 2 * 1024 * 1024;
 
-/// The end of a crashed game's log as it may leave this machine: scrubbed like the
+/// The end of a log as it may leave this machine: scrubbed like the
 /// window log, and without the line that lists the players' names.
-fn crash_log_text(log: &[u8]) -> String {
-    let mut tail = &log[log.len().saturating_sub(CRASH_LOG_TAIL)..];
+pub fn log_to_share(log: &[u8], most: usize) -> String {
+    let mut tail = &log[log.len().saturating_sub(most)..];
     if tail.len() < log.len() {
         // Half a line could hide the start of a path or of the player list.
         tail = tail.iter().position(|b| *b == b'\n').map_or(&[], |i| &tail[i + 1..]);
@@ -1141,7 +1141,7 @@ fn crash_log_text(log: &[u8]) -> String {
 /// is unreachable, until the session ends; the copy beside the exe stays either way.
 pub fn send_crash_log(s: &Session, log: &[u8]) {
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    let packed = gz.write_all(crash_log_text(log).as_bytes()).and_then(|()| gz.finish());
+    let packed = gz.write_all(log_to_share(log, CRASH_LOG_TAIL).as_bytes()).and_then(|()| gz.finish());
     let packed = packed.expect("writing to a Vec can't fail");
     let body = json!({
         "time": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string(),
@@ -1941,12 +1941,12 @@ mod tests {
     #[test]
     fn a_crash_log_leaves_without_names_paths_and_addresses() {
         let log = b"first\r\nadvertising game info: players=\xff(1)hypax\xff(-1)\r\nC:\\Users\\Max\\x.v3o\r\nclient[1] from 10.0.0.7:58 connected\r\nlast";
-        assert_eq!(crash_log_text(log), "first\n~\\x.v3o\nclient[1] from <IP>:58 connected\nlast\n");
+        assert_eq!(log_to_share(log, CRASH_LOG_TAIL), "first\n~\\x.v3o\nclient[1] from <IP>:58 connected\nlast\n");
 
         let mut long = b"C:\\Users\\Max".to_vec();
         long.resize(CRASH_LOG_TAIL + 5, b'x');
         long.extend_from_slice(b"\nend");
-        assert_eq!(crash_log_text(&long), "end\n", "the line cut in half goes");
+        assert_eq!(log_to_share(&long, CRASH_LOG_TAIL), "end\n", "the line cut in half goes");
     }
 
     #[test]

@@ -6,6 +6,9 @@ Was hier unter einer Version steht, zeigt der Companion auf der Seite Neuigkeite
 
 ### Neu
 - Der EM4 Dispatch Hub heißt jetzt EM4 Companion, denn mit Mods, Mehrspieler und Spielstart macht er längst mehr als die Leitstelle. Deine Einstellungen und Anmeldungen bleiben, und auch die Datei heißt weiter `EM4DispatchHub.exe`.
+- Im Mehrspieler siehst du, ob ihr dieselbe Mod in derselben Version habt. Ist deine älter, bringt dich ein Knopf zum Update. Dafür brauchen beide Seiten diese Version des Companions.
+- „Problem melden“ auf der Seite Spiel legt Logs, Versionen und Grafikeinstellungen in eine Datei, die du in Discord ziehen kannst. Spielernamen, IP-Adressen und Codes nimmt der Companion vorher heraus.
+- Discord kann anzeigen, welche Mod du spielst und wie viele in deiner Runde sind. Wenn du hostest, geht auch ein Knopf „Mitspielen“ in deinem Profil. Beides ist aus, bis du es auf der Seite Spiel einschaltest.
 
 ### Verbessert
 - Windows-Firewall und Browser fragen jetzt nach „EM4 Companion“. Bei manchen stand dort noch der alte Name „aublst-adapter“.

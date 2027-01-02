@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Builder, Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl};
+use serde_json::{Value, json};
 use socket2::{Domain, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional, join};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -27,12 +28,46 @@ pub const RELAY: &str = "relay.elbmp.de";
 /// The first byte of a stream.
 const PLAY: u8 = 0;
 const SEARCH: u8 = 1;
+/// A hub before 2.16.13 doesn't know this one and just closes the stream.
+const MOD: u8 = 2;
+/// How often the player's hub asks, either side may switch its mod meanwhile.
+const MOD_EVERY: Duration = Duration::from_secs(5);
+
+/// The mod a hub would start the game with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mod {
+    pub id: String,
+    pub name: String,
+    /// None for a mod the hub didn't install.
+    pub version: Option<String>,
+}
+
+pub type OwnMod = Arc<Mutex<Option<Mod>>>;
+
+impl Mod {
+    fn write(own: &OwnMod) -> Vec<u8> {
+        let own = own.lock().unwrap();
+        own.as_ref().map(|m| json!({ "id": m.id, "name": m.name, "version": m.version }).to_string().into_bytes()).unwrap_or_default()
+    }
+
+    /// From the other side, so it may hold anything.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let v: Value = serde_json::from_slice(bytes).ok()?;
+        let text = |name: &str| Some(v[name].as_str()?.chars().filter(|c| !c.is_control()).take(40).collect::<String>()).filter(|t| !t.trim().is_empty());
+        Some(Mod { id: text("id")?, name: text("name")?, version: text("version") })
+    }
+}
+
+struct Link {
+    line: Connection,
+    theirs: OwnMod,
+}
 
 #[derive(Default)]
 struct State {
     /// What the others enter; there once the host can be reached.
     code: Option<String>,
-    links: Vec<Connection>,
+    links: Vec<Link>,
     /// Those who are playing, and the last to come.
     visits: Vec<Arc<Visit>>,
     ended: Option<String>,
@@ -44,6 +79,8 @@ pub struct Peer {
     pub delay: Duration,
     pub received: u64,
     pub sent: u64,
+    /// None until it says so, and from an older hub.
+    pub plays: Option<Mod>,
 }
 
 /// What the host's hub found when a player wanted to join. Goes to the player's hub as one byte.
@@ -104,23 +141,23 @@ pub struct Tunnel {
 
 impl Tunnel {
     /// Without our relay the public ones of iroh help out.
-    pub fn host() -> Self {
-        Self::run(true, || relay_answers().then(relay), async |endpoint, relay, state| {
+    pub fn host(own: OwnMod) -> Self {
+        Self::run(true, || relay_answers().then(relay), async move |endpoint, relay, state| {
             let online = timeout(PATIENCE, endpoint.online()).await;
             online.map_err(|_| "Kein Vermittlungsserver erreichbar. Prüf deine Internetverbindung.")?;
             state.lock().unwrap().code = Some(code(endpoint.id(), relay.is_some()));
-            serve(endpoint, game_here, (Ipv4Addr::LOCALHOST, SEARCH_PORT).into(), state).await;
+            serve(endpoint, game_here, (Ipv4Addr::LOCALHOST, SEARCH_PORT).into(), own, state).await;
             Ok(())
         })
     }
 
-    pub fn join(code: &str) -> Result<Self, String> {
+    pub fn join(code: &str, own: OwnMod) -> Result<Self, String> {
         let (host, relay) = read_code(code).ok_or("Das ist kein vollständiger Code. Kopier ihn beim Host noch einmal.")?;
         let to = relay.clone().into_iter().fold(EndpointAddr::new(host), EndpointAddr::with_relay_url);
         Ok(Self::run(false, || relay, async move |endpoint, _, state| {
             let door = TcpListener::bind((Ipv4Addr::LOCALHOST, GAME_PORT)).await;
             let door = door.map_err(|e| format!("Port {GAME_PORT} ist belegt. Hostet EM4 auf diesem Rechner gerade selbst? ({e})"))?;
-            enter(endpoint, to, door, ears().await, state).await
+            enter(endpoint, to, door, ears().await, own, state).await
         }))
     }
 
@@ -189,20 +226,21 @@ impl Tunnel {
 
     pub fn peers(&self) -> Vec<Peer> {
         let mut state = self.state.lock().unwrap();
-        state.links.retain(|link| link.close_reason().is_none());
+        state.links.retain(|link| link.line.close_reason().is_none());
         state.links.iter().map(peer).collect()
     }
 }
 
-fn peer(link: &Connection) -> Peer {
-    let stats = link.stats();
-    let paths = link.paths();
+fn peer(link: &Link) -> Peer {
+    let stats = link.line.stats();
+    let paths = link.line.paths();
     let path = paths.iter().find(|p| p.is_selected());
     Peer {
         direct: path.as_ref().map(|p| !p.is_relay()),
         delay: path.as_ref().map(|p| p.rtt()).unwrap_or_default(),
         received: stats.udp_rx.bytes,
         sent: stats.udp_tx.bytes,
+        plays: link.theirs.lock().unwrap().clone(),
     }
 }
 
@@ -291,7 +329,7 @@ fn find_game(games: &[u32], listeners: &[(u32, SocketAddr)], reserved: impl Fn()
     }
 }
 
-async fn serve<F>(endpoint: Endpoint, game: F, search: SocketAddr, state: Arc<Mutex<State>>)
+async fn serve<F>(endpoint: Endpoint, game: F, search: SocketAddr, own: OwnMod, state: Arc<Mutex<State>>)
 where
     F: Fn() -> Result<Vec<SocketAddr>, Found> + Clone + Send + 'static,
 {
@@ -300,12 +338,13 @@ where
         // An address of their own per player, in case the game tells them apart by it.
         last = if last == 254 { 2 } else { last + 1 };
         let from = Ipv4Addr::new(127, 0, 0, last);
-        let (game, state) = (game.clone(), state.clone());
+        let (game, own, state) = (game.clone(), own.clone(), state.clone());
         tokio::spawn(async move {
             let Ok(link) = incoming.await else { return };
-            state.lock().unwrap().links.push(link.clone());
+            let theirs = OwnMod::default();
+            state.lock().unwrap().links.push(Link { line: link.clone(), theirs: theirs.clone() });
             while let Ok((mut send, mut recv)) = link.accept_bi().await {
-                let (game, state) = (game.clone(), state.clone());
+                let (game, own, theirs, state) = (game.clone(), own.clone(), theirs.clone(), state.clone());
                 tokio::spawn(async move {
                     match recv.read_u8().await {
                         Ok(PLAY) => {
@@ -324,6 +363,7 @@ where
                             visit.end();
                         }
                         Ok(SEARCH) => _ = timeout(PATIENCE, answer(search, send, recv)).await,
+                        Ok(MOD) => _ = timeout(PATIENCE, swap(&own, &theirs, send, recv)).await,
                         _ => {}
                     }
                 });
@@ -411,20 +451,44 @@ async fn show(link: Connection, ear: tokio::net::UdpSocket) {
     }
 }
 
+/// Takes the other side's mod and tells it the own.
+async fn swap(own: &OwnMod, theirs: &OwnMod, mut send: SendStream, mut recv: RecvStream) -> Option<()> {
+    send.write_all(&Mod::write(own)).await.ok()?;
+    send.finish().ok()?;
+    let said = recv.read_to_end(1024).await.ok()?;
+    *theirs.lock().unwrap() = Mod::read(&said);
+    Some(())
+}
+
+async fn compare(link: Connection, own: OwnMod, theirs: OwnMod) {
+    loop {
+        let ask = async {
+            let (mut send, recv) = link.open_bi().await.ok()?;
+            send.write_u8(MOD).await.ok()?;
+            swap(&own, &theirs, send, recv).await
+        };
+        let _ = timeout(MOD_EVERY, ask).await;
+        sleep(MOD_EVERY).await;
+    }
+}
+
 async fn enter(
     endpoint: Endpoint,
     to: EndpointAddr,
     door: TcpListener,
     ears: Vec<tokio::net::UdpSocket>,
+    own: OwnMod,
     state: Arc<Mutex<State>>,
 ) -> Result<(), String> {
     let link = timeout(PATIENCE, endpoint.connect(to, ALPN)).await;
     let link = link.ok().and_then(Result::ok).ok_or("Der Host ist nicht erreichbar. Läuft die Sitzung in seinem Companion noch?")?;
-    state.lock().unwrap().links.push(link.clone());
+    let theirs = OwnMod::default();
+    state.lock().unwrap().links.push(Link { line: link.clone(), theirs: theirs.clone() });
     // They end when this is dropped.
-    let mut searches = JoinSet::new();
+    let mut beside = JoinSet::new();
+    beside.spawn(compare(link.clone(), own, theirs));
     for ear in ears {
-        searches.spawn(show(link.clone(), ear));
+        beside.spawn(show(link.clone(), ear));
     }
     loop {
         tokio::select! {
@@ -482,6 +546,23 @@ mod tests {
         move || Ok(games.clone())
     }
 
+    fn plays(version: &str) -> OwnMod {
+        Arc::new(Mutex::new(Some(Mod { id: "ELBMP".into(), name: "Elbstadt".into(), version: Some(version.into()) })))
+    }
+
+    #[test]
+    fn the_other_sides_mod_is_read_with_care() {
+        let own = plays("0.7.2");
+        assert_eq!(Mod::read(&Mod::write(&own)), *own.lock().unwrap());
+        assert!(Mod::write(&OwnMod::default()).is_empty());
+        for broken in [&b""[..], b"{}", br#"{"id":"x"}"#, br#"{"id":"x","name":" "}"#, b"\xff"] {
+            assert_eq!(Mod::read(broken), None);
+        }
+        let long = json!({ "id": "x", "name": format!("a\n{}", "b".repeat(500)), "version": 7 }).to_string();
+        let read = Mod::read(long.as_bytes()).unwrap();
+        assert!(read.name.len() == 40 && !read.name.contains('\n') && read.version.is_none());
+    }
+
     /// Only on this machine: no relay, no lookup, no firewall prompt.
     async fn local() -> Endpoint {
         let builder = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).alpns(vec![ALPN.to_vec()]);
@@ -489,12 +570,12 @@ mod tests {
     }
 
     /// The address the game's player types, and the joining hub's state.
-    async fn joined(endpoint: Endpoint, to: EndpointAddr) -> (SocketAddr, Arc<Mutex<State>>) {
+    async fn joined(endpoint: Endpoint, to: EndpointAddr, own: OwnMod) -> (SocketAddr, Arc<Mutex<State>>) {
         let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let (at, state) = (door.local_addr().unwrap(), Arc::<Mutex<State>>::default());
         let shared = state.clone();
         tokio::spawn(async move {
-            let ended = enter(endpoint, to, door, Vec::new(), shared.clone()).await.err();
+            let ended = enter(endpoint, to, door, Vec::new(), own, shared.clone()).await.err();
             shared.lock().unwrap().ended = ended;
         });
         (at, state)
@@ -524,10 +605,11 @@ mod tests {
         let to = EndpointAddr::new(host.id()).with_ip_addr(host.bound_sockets()[0]);
         // The first address answers nobody, as when the game listens only on its network's.
         let nobody = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap();
-        tokio::spawn(serve(host.clone(), here(vec![nobody, game().await]), nobody, state.clone()));
+        tokio::spawn(serve(host.clone(), here(vec![nobody, game().await]), nobody, plays("0.7.2"), state.clone()));
 
-        let (a, a_state) = joined(local().await, to.clone()).await;
-        let (b, _) = joined(local().await, to).await;
+        let a_mod = plays("0.7.1");
+        let (a, a_state) = joined(local().await, to.clone(), a_mod.clone()).await;
+        let (b, _) = joined(local().await, to, OwnMod::default()).await;
         let (a_ip, b_ip) = tokio::join!(play(a), play(b));
         assert_ne!(a_ip, b_ip, "the game can tell the players apart");
         assert_eq!(play(a).await, a_ip, "and knows them again");
@@ -546,6 +628,21 @@ mod tests {
             assert_eq!(visit.found.get(), Some(&Found::Game));
         }
 
+        let said = async |state: &Mutex<State>, want: &str| {
+            let heard = || state.lock().unwrap().links.iter().any(|l| peer(l).plays.and_then(|m| m.version).as_deref() == Some(want));
+            timeout(PATIENCE, async {
+                while !heard() {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{want} never came"));
+        };
+        said(&state, "0.7.1").await;
+        said(&a_state, "0.7.2").await;
+        a_mod.lock().unwrap().as_mut().unwrap().version = Some("0.7.2".into());
+        said(&state, "0.7.2").await;
+
         host.close().await;
         timeout(PATIENCE, async {
             while a_state.lock().unwrap().ended.is_none() {
@@ -561,8 +658,8 @@ mod tests {
         let (host, state) = (local().await, Arc::<Mutex<State>>::default());
         let to = EndpointAddr::new(host.id()).with_ip_addr(host.bound_sockets()[0]);
         let nobody = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap();
-        tokio::spawn(serve(host, || Err(Found::Reserved), nobody, state.clone()));
-        let (at, player) = joined(local().await, to).await;
+        tokio::spawn(serve(host, || Err(Found::Reserved), nobody, OwnMod::default(), state.clone()));
+        let (at, player) = joined(local().await, to, OwnMod::default()).await;
         let mut game = TcpStream::connect(at).await.unwrap();
         let read = timeout(PATIENCE, game.read(&mut [0; 4])).await.expect("the door closes again");
         assert!(matches!(read, Ok(0) | Err(_)));
@@ -585,7 +682,7 @@ mod tests {
         });
         let host = local().await;
         let to = EndpointAddr::new(host.id()).with_ip_addr(host.bound_sockets()[0]);
-        tokio::spawn(serve(host, here(Vec::new()), search, Arc::default()));
+        tokio::spawn(serve(host, here(Vec::new()), search, OwnMod::default(), Arc::default()));
         let player = local().await;
         let link = player.connect(to, ALPN).await.unwrap();
 
@@ -654,9 +751,9 @@ mod tests {
         let id = host.id();
         let state = Arc::<Mutex<State>>::default();
         let game_at = game().await;
-        tokio::spawn(serve(host, here(vec![game_at]), game_at, state.clone()));
+        tokio::spawn(serve(host, here(vec![game_at]), game_at, OwnMod::default(), state.clone()));
         let to = relay.clone().into_iter().fold(EndpointAddr::new(id), EndpointAddr::with_relay_url);
-        let (at, _) = joined(bind().await.unwrap(), to).await;
+        let (at, _) = joined(bind().await.unwrap(), to, OwnMod::default()).await;
         play(at).await;
         let peers: Vec<Peer> = state.lock().unwrap().links.iter().map(peer).collect();
         assert_eq!(peers[0].direct, Some(false));

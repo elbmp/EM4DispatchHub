@@ -56,6 +56,13 @@ impl AdapterApp {
         self.configs.iter().find(|c| same_path(&c.path, &current))
     }
 
+    /// For the other players, see `tunnel::Mod`.
+    pub fn played(&self) -> Option<tunnel::Mod> {
+        let config = self.active()?;
+        let version = mods::installed(&self.mods_dir().join(&config.folder)).map(|i| i.version);
+        Some(tunnel::Mod { id: config.mod_id.clone(), name: self.config_name(config), version })
+    }
+
     /// The submod's name for its installed folder, otherwise the folder: a working copy
     /// has the same mod id and would look like the real one.
     pub fn config_name(&self, config: &ModConfig) -> String {
