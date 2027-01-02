@@ -1,7 +1,7 @@
 //! The page for playing together without an open port.
 
 use super::*;
-use crate::tunnel::{self, Peer, Tunnel, Visit};
+use crate::tunnel::{self, Found, Peer, Tunnel, Visit};
 use std::sync::atomic::Ordering::Relaxed;
 
 const REG_RELAY: &str = "TunnelRelay";
@@ -59,11 +59,16 @@ fn line(ui: &mut Ui, color: Color32, text: &str) {
 }
 
 /// How far the last try to join came. Without it a game that only says "Server nicht gefunden" gives no hint where to look.
-fn last_visit(ui: &mut Ui, visit: &Visit, missing: &str) {
-    match visit.reached.get() {
+fn last_visit(ui: &mut Ui, visit: &Visit) {
+    match visit.found.get() {
         None => line(ui, theme::WARN, "EM4 will beitreten, warte auf EM4 beim Host"),
-        Some(false) => warning(ui, missing),
-        Some(true) => {
+        Some(Found::NotRunning) => warning(ui, "Beitritt ging nicht: Beim Host läuft EM4 nicht."),
+        Some(Found::NotWaiting) => warning(ui, "Beitritt ging nicht: Beim Host läuft EM4, wartet aber nicht auf Mitspieler. Das tut es erst im Warteraum."),
+        Some(Found::Taken) => warning(ui, "Beitritt ging nicht: Beim Host belegt ein anderes Programm den Port 58282, vielleicht ein zweiter Hub. Schließ es und stell das Spiel neu."),
+        Some(Found::Reserved) => warning(ui, "Beitritt ging nicht: Windows hat beim Host den Port 58282 reserviert, EM4 kann dort nicht hosten. Oft hilft ein Neustart des PCs, oder jemand anderes hostet."),
+        Some(Found::Refused) => warning(ui, "Beitritt ging nicht: Beim Host wartet EM4, nimmt die Verbindung vom Hub aber nicht an. Vielleicht blockt sie dort ein Virenscanner."),
+        Some(Found::Silence) => warning(ui, "Beitritt ging nicht: Der Hub vom Host hat nicht geantwortet."),
+        Some(Found::Game) => {
             let (there, back) = (visit.to_host.load(Relaxed), visit.to_player.load(Relaxed));
             let (color, now) = match visit.over.get() {
                 None => (theme::GOOD, "läuft".into()),
@@ -123,7 +128,7 @@ impl Page {
             hint(ui, "2. Geh in EM4 auf Multiplayer, Spiel stellen und erstelle einen privaten Server. Lass den Hub offen.");
             ui.separator();
             if let Some(visit) = visit {
-                last_visit(ui, &visit, "Jemand wollte beitreten, aber in EM4 läuft noch kein Server.");
+                last_visit(ui, &visit);
             }
             if peers.is_empty() {
                 line(ui, theme::OFF, "Noch niemand verbunden");
@@ -164,7 +169,7 @@ impl Page {
                 hint(ui, "Geh in EM4 auf Multiplayer, Spiel beitreten, LAN. Steht das Spiel dort nicht, nimm Direkt-IP und gib diese Adresse ein. Lass den Hub offen.");
                 self.copy_field(ui, ADDRESS, 22.0);
                 if let Some(visit) = self.tunnel.as_ref().and_then(Tunnel::visit) {
-                    last_visit(ui, &visit, "Der Hub vom Host erreicht dessen EM4 nicht. Wartet er dort schon im Warteraum?");
+                    last_visit(ui, &visit);
                 }
             }
             None => waiting(ui, "Verbinde mit dem Host"),
@@ -242,9 +247,12 @@ mod tests {
         let hosting = drawn(Some(Tunnel::pretend(true, Some(&code))));
         assert!(hosting.contains(&code) && hosting.contains("Noch niemand verbunden") && hosting.contains("Sitzung beenden"), "{hosting}");
         assert!(drawn(Some(Tunnel::pretend(true, None))).contains("Code wird geholt"));
-        let visited = |reached| drawn(Some(Tunnel::pretend(true, Some(&code)).pretend_visit(reached)));
-        assert!(visited(true).contains("75 Byte zum Host, 0 Byte zurück, getrennt nach 0 s"), "{}", visited(true));
-        assert!(visited(false).contains("noch kein Server"));
+        let visited = |found| drawn(Some(Tunnel::pretend(true, Some(&code)).pretend_visit(found)));
+        let played = visited(Found::Game);
+        assert!(played.contains("75 Byte zum Host, 0 Byte zurück, getrennt nach 0 s"), "{played}");
+        for found in Found::ALL.into_iter().filter(|f| *f != Found::Game) {
+            assert!(visited(found).contains("Beitritt ging nicht"), "{found:?}");
+        }
         assert!(drawn(Some(Tunnel::pretend(false, None))).contains("Trennen"));
     }
 }

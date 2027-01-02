@@ -4,7 +4,7 @@
 
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -22,7 +22,7 @@ use tokio::time::{sleep, timeout};
 const GAME_PORT: u16 = 58282;
 /// Where a game that hosts answers those who look for one, over UDP.
 const SEARCH_PORT: u16 = 12345;
-const ALPN: &[u8] = b"em4-hub-tunnel/3";
+const ALPN: &[u8] = b"em4-hub-tunnel/4";
 const PATIENCE: Duration = Duration::from_secs(30);
 /// The first byte of a stream.
 const PLAY: u8 = 0;
@@ -44,11 +44,33 @@ pub struct Peer {
     pub bytes: u64,
 }
 
+/// What the host's hub found when a player wanted to join. Goes to the player's hub as one byte.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(u8)]
+pub enum Found {
+    Game,
+    NotRunning,
+    NotWaiting,
+    Taken,
+    Reserved,
+    Refused,
+    /// Nothing came from the host.
+    Silence,
+}
+
+impl Found {
+    pub const ALL: [Found; 7] =
+        [Found::Game, Found::NotRunning, Found::NotWaiting, Found::Taken, Found::Reserved, Found::Refused, Found::Silence];
+
+    fn read(byte: u8) -> Self {
+        Self::ALL.into_iter().find(|f| *f as u8 == byte).unwrap_or(Found::Silence)
+    }
+}
+
 /// The last time a player's game wanted to join, to see how far it came.
 pub struct Visit {
     began: Instant,
-    /// Whether the host's hub reached its game.
-    pub reached: OnceLock<bool>,
+    pub found: OnceLock<Found>,
     pub to_host: AtomicU64,
     pub to_player: AtomicU64,
     /// How long it lasted.
@@ -59,7 +81,7 @@ impl Visit {
     fn begin(state: &Mutex<State>) -> Arc<Self> {
         let visit = Arc::new(Visit {
             began: Instant::now(),
-            reached: OnceLock::new(),
+            found: OnceLock::new(),
             to_host: AtomicU64::new(0),
             to_player: AtomicU64::new(0),
             over: OnceLock::new(),
@@ -87,7 +109,7 @@ impl Tunnel {
             let online = timeout(PATIENCE, endpoint.online()).await;
             online.map_err(|_| "Kein Vermittlungsserver erreichbar. Prüf deine Internetverbindung und das Relay.")?;
             state.lock().unwrap().code = Some(code(endpoint.id(), relay.as_ref()));
-            serve(endpoint, games(), (Ipv4Addr::LOCALHOST, SEARCH_PORT).into(), state).await;
+            serve(endpoint, game_here, (Ipv4Addr::LOCALHOST, SEARCH_PORT).into(), state).await;
             Ok(())
         })
     }
@@ -138,9 +160,9 @@ impl Tunnel {
     }
 
     #[cfg(test)]
-    pub fn pretend_visit(self, reached: bool) -> Self {
+    pub fn pretend_visit(self, found: Found) -> Self {
         let visit = Visit::begin(&self.state);
-        visit.reached.set(reached).unwrap();
+        visit.found.set(found).unwrap();
         visit.to_host.store(75, Relaxed);
         visit.end();
         self
@@ -208,38 +230,75 @@ fn read_code(code: &str) -> Option<(EndpointId, Option<RelayUrl>)> {
     }
 }
 
-/// Where the game on this machine may listen: everywhere, or only on the address of its network.
-fn games() -> Vec<SocketAddr> {
-    let network = || {
-        // Sends nothing, but tells which address would be used.
-        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-        socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-        Some(socket.local_addr().ok()?.ip())
-    };
-    [Some(IpAddr::from(Ipv4Addr::LOCALHOST)), network()].into_iter().flatten().map(|ip| (ip, GAME_PORT).into()).collect()
+/// Who waits for connections on this machine: process and address.
+fn listeners() -> Vec<(u32, SocketAddr)> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER};
+    const IPV4: u32 = 2;
+    // Starts with the number of rows. Grows until the table fits, others open ports meanwhile.
+    let mut table = vec![0u32; 1024];
+    for _ in 0..5 {
+        let mut size = (table.len() * 4) as u32;
+        let result = unsafe { GetExtendedTcpTable(table.as_mut_ptr().cast(), &mut size, 0, IPV4, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+        if result == 0 {
+            let rows = table[1..].chunks_exact(size_of::<MIB_TCPROW_OWNER_PID>() / 4).take(table[0] as usize);
+            // State, local address and port, remote address and port, process; the numbers in network order.
+            return rows.map(|r| (r[5], (Ipv4Addr::from(u32::from_be(r[1])), u16::from_be(r[2] as u16)).into())).collect();
+        }
+        table.resize(size as usize / 4 + 256, 0);
+    }
+    Vec::new()
 }
 
-async fn serve(endpoint: Endpoint, games: Vec<SocketAddr>, search: SocketAddr, state: Arc<Mutex<State>>) {
+fn game_here() -> Result<Vec<SocketAddr>, Found> {
+    // Windows sets ranges of ports aside, for Hyper-V for example. Nobody can listen there.
+    let reserved = || std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, GAME_PORT)).is_err_and(|e| e.raw_os_error() == Some(10013));
+    find_game(&crate::adapter::game_pids().unwrap_or_default(), &listeners(), reserved)
+}
+
+fn find_game(games: &[u32], listeners: &[(u32, SocketAddr)], reserved: impl Fn() -> bool) -> Result<Vec<SocketAddr>, Found> {
+    let here = |at: &SocketAddr| if at.ip().is_unspecified() { (Ipv4Addr::LOCALHOST, at.port()).into() } else { *at };
+    let of_game = listeners.iter().filter(|(pid, _)| games.contains(pid)).map(|(_, at)| here(at));
+    let of_port = listeners.iter().filter(|(_, at)| at.port() == GAME_PORT).map(|(_, at)| here(at));
+    let (mut of_game, of_port): (Vec<_>, Vec<_>) = (of_game.collect(), of_port.collect());
+    of_game.sort_by_key(|at| at.port() != GAME_PORT);
+    match (games.is_empty(), of_game.is_empty(), of_port.is_empty()) {
+        (_, false, _) => Ok(of_game),
+        // A game under another name.
+        (true, _, false) => Ok(of_port),
+        (true, ..) => Err(Found::NotRunning),
+        (_, _, false) => Err(Found::Taken),
+        _ if reserved() => Err(Found::Reserved),
+        _ => Err(Found::NotWaiting),
+    }
+}
+
+async fn serve<F>(endpoint: Endpoint, game: F, search: SocketAddr, state: Arc<Mutex<State>>)
+where
+    F: Fn() -> Result<Vec<SocketAddr>, Found> + Clone + Send + 'static,
+{
     let mut last = 1;
     while let Some(incoming) = endpoint.accept().await {
         // An address of their own per player, in case the game tells them apart by it.
         last = if last == 254 { 2 } else { last + 1 };
         let from = Ipv4Addr::new(127, 0, 0, last);
-        let (games, state) = (games.clone(), state.clone());
+        let (game, state) = (game.clone(), state.clone());
         tokio::spawn(async move {
             let Ok(link) = incoming.await else { return };
             state.lock().unwrap().links.push(link.clone());
             while let Ok((mut send, mut recv)) = link.accept_bi().await {
-                let (games, state) = (games.clone(), state.clone());
+                let (game, state) = (game.clone(), state.clone());
                 tokio::spawn(async move {
                     match recv.read_u8().await {
                         Ok(PLAY) => {
                             let visit = Visit::begin(&state);
-                            let game = reach(&games, from).await;
-                            let _ = visit.reached.set(game.is_ok());
-                            // Else the player's hub hears that the stream ends.
-                            if let Ok(game) = game
-                                && send.write_u8(PLAY).await.is_ok()
+                            let game = match game() {
+                                Ok(at) => reach(&at, from).await.ok_or(Found::Refused),
+                                Err(found) => Err(found),
+                            };
+                            let found = game.as_ref().err().copied().unwrap_or(Found::Game);
+                            let _ = visit.found.set(found);
+                            if send.write_u8(found as u8).await.is_ok()
+                                && let Ok(game) = game
                             {
                                 let (player, host) = (&visit.to_player, &visit.to_host);
                                 pump(game, send, recv, player, host).await;
@@ -255,19 +314,20 @@ async fn serve(endpoint: Endpoint, games: Vec<SocketAddr>, search: SocketAddr, s
     }
 }
 
-async fn reach(games: &[SocketAddr], from: Ipv4Addr) -> io::Result<TcpStream> {
-    let mut result = Err(io::ErrorKind::NotFound.into());
+async fn reach(games: &[SocketAddr], from: Ipv4Addr) -> Option<TcpStream> {
     for game in games {
-        let socket = TcpSocket::new_v4()?;
-        if game.ip().is_loopback() {
-            socket.bind((from, 0).into())?;
-        }
-        result = socket.connect(*game).await;
-        if result.is_ok() {
-            break;
+        // Without the address of its own as well, in case something on this machine minds it.
+        for from in [Some(from).filter(|_| game.ip().is_loopback()), None] {
+            let socket = TcpSocket::new_v4().ok()?;
+            if from.is_some_and(|from| socket.bind((from, 0).into()).is_err()) {
+                continue;
+            }
+            if let Ok(Ok(stream)) = timeout(Duration::from_secs(3), socket.connect(*game)).await {
+                return Some(stream);
+            }
         }
     }
-    result
+    None
 }
 
 /// A number, the length and the text. The game takes only an answer with the number of its last call.
@@ -359,12 +419,12 @@ async fn enter(
                         let (mut send, mut recv) = link.open_bi().await.ok()?;
                         // The host learns of a stream only with its first byte, and the game may wait for the host's.
                         send.write_u8(PLAY).await.ok()?;
-                        recv.read_u8().await.ok()?;
-                        Some((send, recv))
+                        let found = Found::read(recv.read_u8().await.ok()?);
+                        Some((found, send, recv))
                     };
                     let stream = timeout(PATIENCE, stream).await.ok().flatten();
-                    let _ = visit.reached.set(stream.is_some());
-                    if let Some((send, recv)) = stream {
+                    let _ = visit.found.set(stream.as_ref().map_or(Found::Silence, |(found, ..)| *found));
+                    if let Some((Found::Game, send, recv)) = stream {
                         pump(game, send, recv, &visit.to_host, &visit.to_player).await;
                     }
                     visit.end();
@@ -415,6 +475,10 @@ mod tests {
         at
     }
 
+    fn here(games: Vec<SocketAddr>) -> impl Fn() -> Result<Vec<SocketAddr>, Found> + Clone {
+        move || Ok(games.clone())
+    }
+
     /// Only on this machine: no relay, no lookup, no firewall prompt.
     async fn local() -> Endpoint {
         let builder = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).alpns(vec![ALPN.to_vec()]);
@@ -457,7 +521,7 @@ mod tests {
         let to = EndpointAddr::new(host.id()).with_ip_addr(host.bound_sockets()[0]);
         // The first address answers nobody, as when the game listens only on its network's.
         let nobody = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap();
-        tokio::spawn(serve(host.clone(), vec![nobody, game().await], nobody, state.clone()));
+        tokio::spawn(serve(host.clone(), here(vec![nobody, game().await]), nobody, state.clone()));
 
         let (a, a_state) = joined(local().await, to.clone()).await;
         let (b, _) = joined(local().await, to).await;
@@ -476,7 +540,7 @@ mod tests {
             })
             .await
             .expect("the visit's end");
-            assert_eq!(visit.reached.get(), Some(&true));
+            assert_eq!(visit.found.get(), Some(&Found::Game));
             assert_eq!((visit.to_host.load(Relaxed), visit.to_player.load(Relaxed)), (200_000, 200_004), "with the greeting");
         }
 
@@ -495,13 +559,13 @@ mod tests {
         let (host, state) = (local().await, Arc::<Mutex<State>>::default());
         let to = EndpointAddr::new(host.id()).with_ip_addr(host.bound_sockets()[0]);
         let nobody = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap();
-        tokio::spawn(serve(host, vec![nobody], nobody, state.clone()));
+        tokio::spawn(serve(host, || Err(Found::Reserved), nobody, state.clone()));
         let (at, player) = joined(local().await, to).await;
         let mut game = TcpStream::connect(at).await.unwrap();
         let read = timeout(PATIENCE, game.read(&mut [0; 4])).await.expect("the door closes again");
         assert!(matches!(read, Ok(0) | Err(_)));
         for state in [state, player] {
-            assert_eq!(state.lock().unwrap().visit.as_ref().unwrap().reached.get(), Some(&false));
+            assert_eq!(state.lock().unwrap().visit.as_ref().unwrap().found.get(), Some(&Found::Reserved));
         }
     }
 
@@ -519,7 +583,7 @@ mod tests {
         });
         let host = local().await;
         let to = EndpointAddr::new(host.id()).with_ip_addr(host.bound_sockets()[0]);
-        tokio::spawn(serve(host, Vec::new(), search, Arc::default()));
+        tokio::spawn(serve(host, here(Vec::new()), search, Arc::default()));
         let player = local().await;
         let link = player.connect(to, ALPN).await.unwrap();
 
@@ -540,12 +604,24 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn the_address_in_the_network_is_known() {
-        let own = addresses().await;
-        for game in games().into_iter().skip(1) {
-            assert!(own.iter().any(|ip| IpAddr::from(*ip) == game.ip()));
-        }
+    #[test]
+    fn the_game_is_found_where_it_waits() {
+        let at = |text: &str| text.parse::<SocketAddr>().unwrap();
+        let (free, reserved) = (|| false, || true);
+        let (game, other) = (7, 8);
+        let everywhere = [(other, at("0.0.0.0:80")), (game, at("0.0.0.0:58282"))];
+        assert_eq!(find_game(&[game], &everywhere, free), Ok(vec![at("127.0.0.1:58282")]));
+        let elsewhere = [(other, at("127.0.0.1:58282")), (game, at("192.0.2.7:58283")), (game, at("192.0.2.7:58282"))];
+        assert_eq!(find_game(&[game], &elsewhere, free), Ok(vec![at("192.0.2.7:58282"), at("192.0.2.7:58283")]));
+        assert_eq!(find_game(&[], &everywhere, free), Ok(vec![at("127.0.0.1:58282")]), "renamed");
+        assert_eq!(find_game(&[], &everywhere[..1], free), Err(Found::NotRunning));
+        assert_eq!(find_game(&[game], &elsewhere[..1], free), Err(Found::Taken));
+        assert_eq!(find_game(&[game], &everywhere[..1], reserved), Err(Found::Reserved));
+        assert_eq!(find_game(&[game], &everywhere[..1], free), Err(Found::NotWaiting));
+
+        let waiting = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        assert!(listeners().contains(&(std::process::id(), waiting.local_addr().unwrap())));
+        assert!(Found::ALL.into_iter().all(|found| Found::read(found as u8) == found));
     }
 
     #[test]
@@ -575,7 +651,7 @@ mod tests {
         let (id, relay) = read_code(&code(host.id(), relay.as_ref())).unwrap();
         let state = Arc::<Mutex<State>>::default();
         let game_at = game().await;
-        tokio::spawn(serve(host, vec![game_at], game_at, state.clone()));
+        tokio::spawn(serve(host, here(vec![game_at]), game_at, state.clone()));
         let to = relay.into_iter().fold(EndpointAddr::new(id), EndpointAddr::with_relay_url);
         let (at, _) = joined(bind().await.unwrap(), to).await;
         play(at).await;
