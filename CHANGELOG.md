@@ -6,6 +6,7 @@ Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der
 
 ### Neu
 - Auf der Seite Spiel gibt es die Karte „Start ohne Adminabfrage“. Ein Klick trägt den XP-Modus so in Windows ein, dass EM4 auch über Steam oder die Verknüpfung ohne Administratorrechte startet. „Zurücknehmen“ stellt deine vorige Einstellung wieder her.
+- Passt die installierte Elbstadt-GUI nicht mehr zur gewählten Mod, zeigt der Hub neben „Spiel starten“ den Knopf „GUI-Update“. Auf der Seite Spiel steht dann „GUI veraltet“, und „Elbstadt-GUI aktualisieren“ tauscht sie aus.
 
 ## 2.16.11
 
