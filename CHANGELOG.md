@@ -2,10 +2,10 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
-## 2.16.11-mehrspieler2
+## 2.16.11-mehrspieler3
 
 ### Neu
-- Testfassung: Auf der Seite Mehrspieler hostest du ein Spiel ohne Portfreigabe. Deine Mitspieler geben im Hub deinen Code ein und finden das Spiel in EM4 unter LAN. Klappt das nicht, geht Direkt-IP mit 127.0.0.1. Alle brauchen diese Fassung, und der Hub muss offen bleiben. Sie aktualisiert sich nicht von selbst.
+- Testfassung: Auf der Seite Mehrspieler hostest du ein Spiel ohne Portfreigabe. Deine Mitspieler geben im Hub deinen Code ein und finden das Spiel in EM4 unter LAN. Klappt das nicht, geht Direkt-IP mit 127.0.0.1. Alle brauchen diese Fassung, und der Hub muss offen bleiben. Sie aktualisiert sich nicht von selbst. Klappt ein Beitritt nicht, zeigt die Seite bei beiden, wie weit er kam.
 
 ## 2.16.11
 

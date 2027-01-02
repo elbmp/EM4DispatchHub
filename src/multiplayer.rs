@@ -1,7 +1,8 @@
 //! The page for playing together without an open port.
 
 use super::*;
-use crate::tunnel::{self, Peer, Tunnel};
+use crate::tunnel::{self, Peer, Tunnel, Visit};
+use std::sync::atomic::Ordering::Relaxed;
 
 const REG_RELAY: &str = "TunnelRelay";
 const ADDRESS: &str = "127.0.0.1";
@@ -57,6 +58,23 @@ fn line(ui: &mut Ui, color: Color32, text: &str) {
     });
 }
 
+/// How far the last try to join came. Without it a game that only says "Server nicht gefunden" gives no hint where to look.
+fn last_visit(ui: &mut Ui, visit: &Visit, missing: &str) {
+    match visit.reached.get() {
+        None => line(ui, theme::WARN, "EM4 will beitreten, warte auf EM4 beim Host"),
+        Some(false) => warning(ui, missing),
+        Some(true) => {
+            let (there, back) = (visit.to_host.load(Relaxed), visit.to_player.load(Relaxed));
+            let (color, now) = match visit.over.get() {
+                None => (theme::GOOD, "läuft".into()),
+                Some(took) => (theme::OFF, format!("getrennt nach {} s", took.as_secs())),
+            };
+            line(ui, color, "Letzter Beitritt: EM4 beim Host erreicht");
+            hint(ui, &format!("{there} Byte zum Host, {back} Byte zurück, {now}"));
+        }
+    }
+}
+
 impl Page {
     pub fn new() -> Self {
         Page { tunnel: None, code: String::new(), relay: read_setting(REG_RELAY, ""), error: None, copied: None }
@@ -98,14 +116,14 @@ impl Page {
             return;
         }
         let Some(tunnel) = &self.tunnel else { return };
-        let (code, no_game, peers) = (tunnel.code(), tunnel.no_game(), tunnel.peers());
+        let (code, visit, peers) = (tunnel.code(), tunnel.visit(), tunnel.peers());
         if let Some(code) = code {
             hint(ui, "1. Schick diesen Code deinen Mitspielern. Wer ihn hat, kommt in dein Spiel.");
             self.copy_field(ui, &code, 11.5);
             hint(ui, "2. Geh in EM4 auf Multiplayer, Spiel stellen und erstelle einen privaten Server. Lass den Hub offen.");
             ui.separator();
-            if no_game {
-                warning(ui, "Jemand wollte beitreten, aber in EM4 läuft noch kein Server.");
+            if let Some(visit) = visit {
+                last_visit(ui, &visit, "Jemand wollte beitreten, aber in EM4 läuft noch kein Server.");
             }
             if peers.is_empty() {
                 line(ui, theme::OFF, "Noch niemand verbunden");
@@ -145,6 +163,9 @@ impl Page {
                 line(ui, color, &text);
                 hint(ui, "Geh in EM4 auf Multiplayer, Spiel beitreten, LAN. Steht das Spiel dort nicht, nimm Direkt-IP und gib diese Adresse ein. Lass den Hub offen.");
                 self.copy_field(ui, ADDRESS, 22.0);
+                if let Some(visit) = self.tunnel.as_ref().and_then(Tunnel::visit) {
+                    last_visit(ui, &visit, "Der Hub vom Host erreicht dessen EM4 nicht. Wartet er dort schon im Warteraum?");
+                }
             }
             None => waiting(ui, "Verbinde mit dem Host"),
         }
@@ -221,6 +242,9 @@ mod tests {
         let hosting = drawn(Some(Tunnel::pretend(true, Some(&code))));
         assert!(hosting.contains(&code) && hosting.contains("Noch niemand verbunden") && hosting.contains("Sitzung beenden"), "{hosting}");
         assert!(drawn(Some(Tunnel::pretend(true, None))).contains("Code wird geholt"));
+        let visited = |reached| drawn(Some(Tunnel::pretend(true, Some(&code)).pretend_visit(reached)));
+        assert!(visited(true).contains("75 Byte zum Host, 0 Byte zurück, getrennt nach 0 s"), "{}", visited(true));
+        assert!(visited(false).contains("noch kein Server"));
         assert!(drawn(Some(Tunnel::pretend(false, None))).contains("Trennen"));
     }
 }

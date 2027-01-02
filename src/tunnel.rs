@@ -5,13 +5,14 @@
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Builder, Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl};
 use socket2::{Domain, Socket, Type};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional, join};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -21,7 +22,7 @@ use tokio::time::{sleep, timeout};
 const GAME_PORT: u16 = 58282;
 /// Where a game that hosts answers those who look for one, over UDP.
 const SEARCH_PORT: u16 = 12345;
-const ALPN: &[u8] = b"em4-hub-tunnel/2";
+const ALPN: &[u8] = b"em4-hub-tunnel/3";
 const PATIENCE: Duration = Duration::from_secs(30);
 /// The first byte of a stream.
 const PLAY: u8 = 0;
@@ -32,8 +33,7 @@ struct State {
     /// What the others enter; there once the host can be reached.
     code: Option<String>,
     links: Vec<Connection>,
-    /// The last player to come found no game on this machine.
-    no_game: bool,
+    visit: Option<Arc<Visit>>,
     ended: Option<String>,
 }
 
@@ -42,6 +42,35 @@ pub struct Peer {
     pub direct: Option<bool>,
     pub delay: Duration,
     pub bytes: u64,
+}
+
+/// The last time a player's game wanted to join, to see how far it came.
+pub struct Visit {
+    began: Instant,
+    /// Whether the host's hub reached its game.
+    pub reached: OnceLock<bool>,
+    pub to_host: AtomicU64,
+    pub to_player: AtomicU64,
+    /// How long it lasted.
+    pub over: OnceLock<Duration>,
+}
+
+impl Visit {
+    fn begin(state: &Mutex<State>) -> Arc<Self> {
+        let visit = Arc::new(Visit {
+            began: Instant::now(),
+            reached: OnceLock::new(),
+            to_host: AtomicU64::new(0),
+            to_player: AtomicU64::new(0),
+            over: OnceLock::new(),
+        });
+        state.lock().unwrap().visit = Some(visit.clone());
+        visit
+    }
+
+    fn end(&self) {
+        let _ = self.over.set(self.began.elapsed());
+    }
 }
 
 /// Runs until it is dropped.
@@ -108,12 +137,21 @@ impl Tunnel {
         Tunnel { hosting, state: Arc::new(Mutex::new(state)), _stop: oneshot::channel().0 }
     }
 
+    #[cfg(test)]
+    pub fn pretend_visit(self, reached: bool) -> Self {
+        let visit = Visit::begin(&self.state);
+        visit.reached.set(reached).unwrap();
+        visit.to_host.store(75, Relaxed);
+        visit.end();
+        self
+    }
+
     pub fn code(&self) -> Option<String> {
         self.state.lock().unwrap().code.clone()
     }
 
-    pub fn no_game(&self) -> bool {
-        self.state.lock().unwrap().no_game
+    pub fn visit(&self) -> Option<Arc<Visit>> {
+        self.state.lock().unwrap().visit.clone()
     }
 
     /// Why it is over, if not because the player ended it.
@@ -191,16 +229,22 @@ async fn serve(endpoint: Endpoint, games: Vec<SocketAddr>, search: SocketAddr, s
         tokio::spawn(async move {
             let Ok(link) = incoming.await else { return };
             state.lock().unwrap().links.push(link.clone());
-            while let Ok((send, mut recv)) = link.accept_bi().await {
+            while let Ok((mut send, mut recv)) = link.accept_bi().await {
                 let (games, state) = (games.clone(), state.clone());
                 tokio::spawn(async move {
                     match recv.read_u8().await {
                         Ok(PLAY) => {
+                            let visit = Visit::begin(&state);
                             let game = reach(&games, from).await;
-                            state.lock().unwrap().no_game = game.is_err();
-                            if let Ok(game) = game {
-                                pump(game, send, recv).await;
+                            let _ = visit.reached.set(game.is_ok());
+                            // Else the player's hub hears that the stream ends.
+                            if let Ok(game) = game
+                                && send.write_u8(PLAY).await.is_ok()
+                            {
+                                let (player, host) = (&visit.to_player, &visit.to_host);
+                                pump(game, send, recv, player, host).await;
                             }
+                            visit.end();
                         }
                         Ok(SEARCH) => _ = timeout(PATIENCE, answer(search, send, recv)).await,
                         _ => {}
@@ -309,22 +353,45 @@ async fn enter(
             _ = link.closed() => return Err("Die Verbindung zum Host ist beendet.".into()),
             game = door.accept() => {
                 let Ok((game, _)) = game else { continue };
-                let link = link.clone();
+                let (link, visit) = (link.clone(), Visit::begin(&state));
                 tokio::spawn(async move {
-                    let Ok((mut send, recv)) = link.open_bi().await else { return };
-                    // The host learns of a stream only with its first byte, and the game may wait for the host's.
-                    if send.write_u8(PLAY).await.is_ok() {
-                        pump(game, send, recv).await;
+                    let stream = async {
+                        let (mut send, mut recv) = link.open_bi().await.ok()?;
+                        // The host learns of a stream only with its first byte, and the game may wait for the host's.
+                        send.write_u8(PLAY).await.ok()?;
+                        recv.read_u8().await.ok()?;
+                        Some((send, recv))
+                    };
+                    let stream = timeout(PATIENCE, stream).await.ok().flatten();
+                    let _ = visit.reached.set(stream.is_some());
+                    if let Some((send, recv)) = stream {
+                        pump(game, send, recv, &visit.to_host, &visit.to_player).await;
                     }
+                    visit.end();
                 });
             }
         }
     }
 }
 
-async fn pump(mut game: TcpStream, send: SendStream, recv: RecvStream) {
+/// Counts what left the game and what reached it.
+async fn pump(mut game: TcpStream, mut send: SendStream, mut recv: RecvStream, left: &AtomicU64, came: &AtomicU64) {
     let _ = game.set_nodelay(true);
-    let _ = copy_bidirectional(&mut game, &mut join(recv, send)).await;
+    let (mut from, mut to) = game.split();
+    let _ = tokio::try_join!(carry(&mut from, &mut send, left), carry(&mut recv, &mut to, came));
+}
+
+async fn carry(from: &mut (impl AsyncRead + Unpin), to: &mut (impl AsyncWrite + Unpin), count: &AtomicU64) -> io::Result<()> {
+    let mut some = [0; 16384];
+    loop {
+        match from.read(&mut some).await? {
+            0 => return to.shutdown().await,
+            len => {
+                to.write_all(&some[..len]).await?;
+                count.fetch_add(len as u64, Relaxed);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -400,7 +467,18 @@ mod tests {
         let peers: Vec<Peer> = state.lock().unwrap().links.iter().map(peer).collect();
         assert_eq!(peers.len(), 2);
         assert!(peers.iter().all(|p| p.direct == Some(true) && p.bytes > 200_000));
-        assert!(!state.lock().unwrap().no_game);
+        for state in [&state, &a_state] {
+            let visit = state.lock().unwrap().visit.clone().unwrap();
+            timeout(PATIENCE, async {
+                while visit.over.get().is_none() {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the visit's end");
+            assert_eq!(visit.reached.get(), Some(&true));
+            assert_eq!((visit.to_host.load(Relaxed), visit.to_player.load(Relaxed)), (200_000, 200_004), "with the greeting");
+        }
 
         host.close().await;
         timeout(PATIENCE, async {
@@ -413,16 +491,18 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn without_a_game_the_host_is_told() {
+    async fn without_a_game_both_are_told() {
         let (host, state) = (local().await, Arc::<Mutex<State>>::default());
         let to = EndpointAddr::new(host.id()).with_ip_addr(host.bound_sockets()[0]);
         let nobody = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap();
         tokio::spawn(serve(host, vec![nobody], nobody, state.clone()));
-        let (at, _) = joined(local().await, to).await;
+        let (at, player) = joined(local().await, to).await;
         let mut game = TcpStream::connect(at).await.unwrap();
         let read = timeout(PATIENCE, game.read(&mut [0; 4])).await.expect("the door closes again");
         assert!(matches!(read, Ok(0) | Err(_)));
-        assert!(state.lock().unwrap().no_game);
+        for state in [state, player] {
+            assert_eq!(state.lock().unwrap().visit.as_ref().unwrap().reached.get(), Some(&false));
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
