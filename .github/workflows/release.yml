@@ -4,28 +4,15 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
-  issues: write
-  # For the attestation.
-  id-token: write
-  attestations: write
-  artifact-metadata: write
-
 jobs:
+  # Apart from the signing: a build runs code from hundreds of packages, which must not get at the keys.
   build:
     runs-on: windows-latest
-    env:
-      VT_API_KEY: ${{ secrets.VT_API_KEY }}
-      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+    permissions:
+      contents: read
     steps:
-      # Actions are pinned to a commit: a tag can be moved, and these see the signing key's job.
-      # The whole history: the Discord post lists the pull requests since the previous tag.
+      # Actions are pinned to a commit: a tag can be moved, and these see the exe or the signing keys.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.101.0
@@ -34,10 +21,61 @@ jobs:
         shell: pwsh
       - run: .github/virustotal.test.ps1
         shell: pwsh
+      - run: .github/certum.test.ps1
+        shell: pwsh
+      - run: .github/signed.test.ps1
+        shell: pwsh
       - run: cargo build --release --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: target/release/EM4DispatchHub.exe
+          if-no-files-found: error
+          # The approval of the next job may take a while.
+          retention-days: 7
+
+  release:
+    needs: build
+    runs-on: windows-latest
+    # Waits for the owner's approval. Without Certum secrets in it .github/sign.ps1 has to run before that.
+    environment: signing
+    permissions:
+      contents: write
+      issues: write
+      # For the attestation.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # The whole history: the Discord post lists the pull requests since the previous tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: target/release
+      # Changes the exe, so every other signature, checksum and scan has to come after it.
+      - name: Certum signature
+        shell: pwsh
+        env:
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_SEED: ${{ secrets.CERTUM_SEED }}
+        run: |
+          $exe = 'target/release/EM4DispatchHub.exe'
+          if ($env:CERTUM_EMAIL -or $env:CERTUM_SEED) { .github/certum.ps1 -File $exe; exit 0 }
+          gh release download '${{ github.ref_name }}' --pattern EM4DispatchHub.exe --dir signed
+          if ($LASTEXITCODE) { throw 'No Certum secrets and no signed exe in the draft. Run .github/sign.ps1, then this job again' }
+          .github/signed.ps1 -File signed/EM4DispatchHub.exe -Built $exe
+          Move-Item signed/EM4DispatchHub.exe $exe -Force
       # The hub only takes an exe signed with this key (update.rs). Checked against the key it carries:
       # a wrong secret would cut every hub off from all later versions.
-      - name: Sign
+      - name: Update signature
         shell: bash
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY }}

@@ -5,18 +5,18 @@ Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der
 ## 2.16.12
 
 ### Neu
-- Auf der Seite Spiel gibt es die Karte „Start ohne Adminabfrage“. Ein Klick trägt den XP-Modus so in Windows ein, dass EM4 auch über Steam oder die Verknüpfung ohne Administratorrechte startet. „Zurücknehmen“ stellt deine vorige Einstellung wieder her.
-- Passt die installierte Elbstadt-GUI nicht mehr zur gewählten Mod, zeigt der Hub neben „Spiel starten“ den Knopf „GUI-Update“. Auf der Seite Spiel steht dann „GUI veraltet“, und „Elbstadt-GUI aktualisieren“ tauscht sie aus.
-
-## 2.16.11
-
-### Neu
+- Auf der Seite Mehrspieler spielt ihr zusammen, ohne dass jemand einen Port freigibt. Der Host klickt auf „Sitzung hosten“ und verschickt den Link oder Code. Die anderen verbinden sich damit im Hub und finden das Spiel in EM4 unter LAN, sonst über Direkt-IP mit 127.0.0.1. Alle brauchen diese Version, und der Hub muss offen bleiben. Klappt ein Beitritt nicht, steht auf der Seite, woran es lag.
+- Die Exe ist jetzt signiert, Windows kennt also den Herausgeber. In der ersten Zeit kann SmartScreen beim Start trotzdem noch warnen.
 - EM4 startet aus dem Hub ohne Administratorrechte, wenn du in den Spielordner schreiben darfst. Den XP-Modus, den viele für EM4 eingestellt haben, ersetzt der Hub beim Start durch Einstellungen, die keine Rechte verlangen. An deinen Windows-Einstellungen ändert er nichts.
+- Auf der Seite Spiel gibt es die Karte „Start ohne Adminabfrage“. Ein Klick trägt den XP-Modus so in Windows ein, dass EM4 auch über Steam oder die Verknüpfung ohne Administratorrechte startet. „Zurücknehmen“ stellt deine vorige Einstellung wieder her.
 - Unter Spiel gibt es bei der Anzeige jetzt „Randloses Fenster“: EM4 füllt den Bildschirm, und du wechselst ohne Umschalten zu anderen Fenstern. Der Hub muss dabei offen sein, minimiert reicht.
+- Passt die installierte Elbstadt-GUI nicht mehr zur gewählten Mod, zeigt der Hub neben „Spiel starten“ den Knopf „GUI-Update“. Auf der Seite Spiel steht dann „GUI veraltet“, und „Elbstadt-GUI aktualisieren“ tauscht sie aus.
 
 ### Verbessert
 - Updates installiert der Hub nur noch direkt beim Start von selbst. Findet er später eins, zeigt er oben den Knopf „Hub-Update“ und wartet auf dich.
 - Beim Anfordern eines Codes friert das Fenster nicht mehr ein, wenn der Server langsam antwortet.
+- Stürzt das Spiel mit einer Beta ab, stehen im Absturz-Log wieder der Grund und der Speicherverbrauch. In 2.16.10 war das entfernt.
+- Beim Veröffentlichen einer Mod bleibt ein Ordner samt Inhalt draußen, wenn darin eine leere Datei `.hubdontupload` liegt. Dateien direkt im Ordner `Scripts` gehen auch nicht mehr mit.
 
 ## 2.16.10
 
