@@ -143,7 +143,7 @@ impl Page {
         match self.tunnel.as_ref().and_then(|t| t.peers().first().map(way)) {
             Some((color, text)) => {
                 line(ui, color, &text);
-                hint(ui, "Geh in EM4 auf Multiplayer, Spiel beitreten, Direkt-IP und gib diese Adresse ein. Lass den Hub offen.");
+                hint(ui, "Geh in EM4 auf Multiplayer, Spiel beitreten, LAN. Steht das Spiel dort nicht, nimm Direkt-IP und gib diese Adresse ein. Lass den Hub offen.");
                 self.copy_field(ui, ADDRESS, 22.0);
             }
             None => waiting(ui, "Verbinde mit dem Host"),
