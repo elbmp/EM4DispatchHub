@@ -2,17 +2,17 @@
 
 use super::*;
 use crate::tunnel::{self, Found, Peer, Tunnel, Visit};
-use std::sync::atomic::Ordering::Relaxed;
 
-const REG_RELAY: &str = "TunnelRelay";
 const ADDRESS: &str = "127.0.0.1";
 
 pub struct Page {
     tunnel: Option<Tunnel>,
     code: String,
-    relay: String,
+    /// The code came from a link.
+    invited: bool,
     error: Option<String>,
-    copied: Option<Instant>,
+    /// What was copied last.
+    copied: Option<(String, Instant)>,
 }
 
 fn hint(ui: &mut Ui, text: &str) {
@@ -41,16 +41,6 @@ fn stop(ui: &mut Ui, text: &str) -> bool {
     ui.add(egui::Button::new(label).min_size(vec2(ui.available_width(), 32.0))).clicked()
 }
 
-/// How the way to the other side is. What it carried so far tells what a relay has to bear.
-fn way(peer: &Peer) -> (Color32, String) {
-    let (color, way) = match peer.direct {
-        None => return (theme::WARN, "Verbindung wird aufgebaut".into()),
-        Some(true) => (theme::GOOD, "Direkt verbunden"),
-        Some(false) => (theme::WARN, "Über das Relay verbunden"),
-    };
-    (color, format!("{way}, {} ms, {:.1} MB", peer.delay.as_millis(), peer.bytes as f64 / 1e6))
-}
-
 fn line(ui: &mut Ui, color: Color32, text: &str) {
     ui.horizontal(|ui| {
         dot(ui, color);
@@ -58,35 +48,112 @@ fn line(ui: &mut Ui, color: Color32, text: &str) {
     });
 }
 
-/// How far the last try to join came. Without it a game that only says "Server nicht gefunden" gives no hint where to look.
-fn last_visit(ui: &mut Ui, visit: &Visit) {
-    match visit.found.get() {
-        None => line(ui, theme::WARN, "EM4 will beitreten, warte auf EM4 beim Host"),
-        Some(Found::NotRunning) => warning(ui, "Beitritt ging nicht: Beim Host läuft EM4 nicht."),
-        Some(Found::NotWaiting) => warning(ui, "Beitritt ging nicht: Beim Host läuft EM4, wartet aber nicht auf Mitspieler. Das tut es erst im Warteraum."),
-        Some(Found::Taken) => warning(ui, "Beitritt ging nicht: Beim Host belegt ein anderes Programm den Port 58282, vielleicht ein zweiter Hub. Schließ es und stell das Spiel neu."),
-        Some(Found::Reserved) => warning(ui, "Beitritt ging nicht: Windows hat beim Host den Port 58282 reserviert, EM4 kann dort nicht hosten. Oft hilft ein Neustart des PCs, oder jemand anderes hostet."),
-        Some(Found::Refused) => warning(ui, "Beitritt ging nicht: Beim Host wartet EM4, nimmt die Verbindung vom Hub aber nicht an. Vielleicht blockt sie dort ein Virenscanner."),
-        Some(Found::Silence) => warning(ui, "Beitritt ging nicht: Der Hub vom Host hat nicht geantwortet."),
-        Some(Found::Game) => {
-            let (there, back) = (visit.to_host.load(Relaxed), visit.to_player.load(Relaxed));
-            let (color, now) = match visit.over.get() {
-                None => (theme::GOOD, "läuft".into()),
-                Some(took) => (theme::OFF, format!("getrennt nach {} s", took.as_secs())),
-            };
-            line(ui, color, "Letzter Beitritt: EM4 beim Host erreicht");
-            hint(ui, &format!("{there} Byte zum Host, {back} Byte zurück, {now}"));
-        }
+/// How the way to the other side is, and what it carried so far. That tells what a relay has to bear.
+fn way(ui: &mut Ui, name: &str, peer: &Peer) {
+    let small = |text: String| RichText::new(text).size(12.0).color(theme::dim());
+    ui.horizontal(|ui| {
+        let way = match peer.direct {
+            None => "Verbindung wird aufgebaut".into(),
+            Some(true) => format!("Direkt verbunden, {} ms", peer.delay.as_millis()),
+            Some(false) => format!("Über das Relay, {} ms", peer.delay.as_millis()),
+        };
+        ui.label(small(format!("{name}{way}")));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(small(with_icon(icon::UPLOAD, &mods::size_text(peer.sent)))).on_hover_text("Gesendet");
+            ui.label(small(with_icon(icon::DOWNLOAD, &mods::size_text(peer.received)))).on_hover_text("Empfangen");
+        });
+    });
+}
+
+/// "12 Minuten"
+fn span(time: Duration) -> String {
+    let count = |n: u64, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
+    match time.as_secs() {
+        s @ ..60 => count(s, "Sekunde", "Sekunden"),
+        s @ ..3600 => count(s / 60, "Minute", "Minuten"),
+        s => format!("{} Std. {} Min.", s / 3600, s / 60 % 60),
     }
+}
+
+/// Why the last try to join failed. Without it a game that only says "Server nicht gefunden" gives no hint where to look.
+fn failure(found: Found) -> Option<&'static str> {
+    Some(match found {
+        Found::Game => return None,
+        Found::NotRunning => "Beim Host läuft EM4 nicht.",
+        Found::NotWaiting => "Beim Host läuft EM4, wartet aber nicht auf Mitspieler. Das tut es erst im Warteraum.",
+        Found::Taken => "Beim Host belegt ein anderes Programm den Port 58282, vielleicht ein zweiter Hub. Schließ es und stell das Spiel neu.",
+        Found::Reserved => "Windows hat beim Host den Port 58282 reserviert, EM4 kann dort nicht hosten. Oft hilft ein Neustart des PCs, oder jemand anderes hostet.",
+        Found::Refused => "Beim Host wartet EM4, nimmt die Verbindung vom Hub aber nicht an. Vielleicht blockt sie dort ein Virenscanner.",
+        Found::Silence => "Der Hub vom Host hat nicht geantwortet.",
+    })
+}
+
+/// Where the round stands: colour, title, and what the player does about it.
+fn standing(hosting: bool, connected: bool, visits: &[Arc<Visit>]) -> (Color32, String, String) {
+    let playing: Vec<_> = visits.iter().filter(|v| v.found.get() == Some(&Found::Game) && v.over.get().is_none()).collect();
+    let last = visits.last();
+    if let Some(why) = last.and_then(|v| failure(*v.found.get()?)) {
+        return (theme::WARN, "Beitritt ging nicht".into(), why.into());
+    }
+    if let Some(first) = playing.first() {
+        let title = match (hosting, playing.len()) {
+            (false, _) => "Du spielst mit".into(),
+            (true, 1) => "Ein Mitspieler ist im Spiel".into(),
+            (true, n) => format!("{n} Mitspieler sind im Spiel"),
+        };
+        return (theme::GOOD, title, format!("Seit {}. Lass den Hub offen.", span(first.began.elapsed())));
+    }
+    if last.is_some_and(|v| v.found.get().is_none()) {
+        return (theme::WARN, "Beitritt läuft".into(), "Warte auf EM4 beim Host.".into());
+    }
+    if let Some(took) = last.and_then(|v| v.over.get()) {
+        let title = if hosting { "Niemand ist im Spiel" } else { "Du bist nicht mehr im Spiel" };
+        return (theme::OFF, title.into(), format!("Der letzte Beitritt endete nach {}.", span(*took)));
+    }
+    match (hosting, connected) {
+        (true, false) => (theme::OFF, "Noch niemand verbunden".into(), "Sobald jemand deinen Link nutzt, siehst du es hier.".into()),
+        (true, true) => (theme::WARN, "Verbunden, aber noch nicht im Spiel".into(), "Dein Mitspieler muss jetzt in EM4 beitreten.".into()),
+        (false, _) => (theme::WARN, "Jetzt in EM4 beitreten".into(), "Geh auf Multiplayer, Spiel beitreten, LAN. Steht das Spiel dort nicht, nimm Direkt-IP mit der Adresse unten.".into()),
+    }
+}
+
+fn status(ui: &mut Ui, tunnel: &Tunnel, peers: &[Peer]) {
+    let (color, title, detail) = standing(tunnel.hosting, !peers.is_empty(), &tunnel.visits());
+    egui::Frame::new().fill(theme::field()).stroke(Stroke::new(1.0, theme::border())).corner_radius(7).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal(|ui| {
+            dot(ui, color);
+            ui.label(RichText::new(title).size(15.0).family(theme::semibold()).color(theme::STRONG));
+        });
+        hint(ui, &detail);
+        for (i, peer) in peers.iter().enumerate() {
+            way(ui, &if peers.len() > 1 { format!("{}: ", i + 1) } else { String::new() }, peer);
+        }
+    });
 }
 
 impl Page {
     pub fn new() -> Self {
-        Page { tunnel: None, code: String::new(), relay: read_setting(REG_RELAY, ""), error: None, copied: None }
+        Page { tunnel: None, code: String::new(), invited: false, error: None, copied: None }
     }
 
     pub fn busy(&self) -> bool {
         self.tunnel.is_some()
+    }
+
+    /// Only fills in the code: a click on a link somewhere must not connect to a stranger.
+    pub fn invite(&mut self, link: &str) {
+        self.error = None;
+        if !tunnel::is_code(link) {
+            self.error = Some("Der Einladungslink ist nicht vollständig. Lass ihn dir noch einmal schicken.".into());
+            return;
+        }
+        self.code = tunnel::bare_code(link);
+        self.invited = true;
+        if self.busy() {
+            self.error = Some("Beende zuerst die laufende Sitzung. Der Code aus der Einladung steht dann schon unter Mitspielen.".into());
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui, left: egui::Rect, right: egui::Rect) {
@@ -101,7 +168,6 @@ impl Page {
                     panel(ui, |ui| warning(ui, error));
                 }
                 card(ui, "Spiel hosten", |ui| self.host(ui, hosting));
-                card(ui, "Relay (zum Testen)", |ui| self.relay(ui, hosting.is_some()));
             });
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
@@ -113,28 +179,27 @@ impl Page {
 
     fn host(&mut self, ui: &mut Ui, hosting: Option<bool>) {
         if hosting != Some(true) {
-            hint(ui, "Du bekommst einen Code für deine Mitspieler. Einen Port musst du nicht freigeben.");
+            hint(ui, "Du bekommst einen Link für deine Mitspieler. Einen Port musst du nicht freigeben.");
             if primary(ui, hosting.is_none(), icon::CREW, "Sitzung hosten") {
                 self.error = None;
-                self.tunnel = Some(Tunnel::host(tunnel::read_relay(&self.relay)));
+                self.tunnel = Some(Tunnel::host());
             }
             return;
         }
         let Some(tunnel) = &self.tunnel else { return };
-        let (code, visit, peers) = (tunnel.code(), tunnel.visit(), tunnel.peers());
-        if let Some(code) = code {
-            hint(ui, "1. Schick diesen Code deinen Mitspielern. Wer ihn hat, kommt in dein Spiel.");
+        if let Some(code) = tunnel.code() {
+            status(ui, tunnel, &tunnel.peers());
+            hint(ui, "1. Schick den Link deinen Mitspielern. Wer ihn hat, kommt in dein Spiel.");
+            let link = format!("{}{code}", invite::PAGE);
+            let copied = self.copied(&link);
+            if primary(ui, true, if copied { icon::CHECK } else { icon::COPY }, if copied { "Kopiert" } else { "Einladungslink kopieren" }) {
+                self.copy(ui, &link);
+            }
+            hint(ui, "Geht der Link nicht, hilft der Code. Den tragen sie im Hub unter Mitspielen ein.");
             self.copy_field(ui, &code, 11.5);
             hint(ui, "2. Geh in EM4 auf Multiplayer, Spiel stellen und erstelle einen privaten Server. Lass den Hub offen.");
-            ui.separator();
-            if let Some(visit) = visit {
-                last_visit(ui, &visit);
-            }
-            if peers.is_empty() {
-                line(ui, theme::OFF, "Noch niemand verbunden");
-            }
-            for (i, (color, text)) in peers.iter().map(way).enumerate() {
-                line(ui, color, &format!("Mitspieler {}: {text}", i + 1));
+            if !code.contains('@') {
+                hint(ui, &format!("{} antwortet gerade nicht, deshalb helfen die öffentlichen Relays von iroh aus.", tunnel::RELAY));
             }
         } else {
             waiting(ui, "Code wird geholt");
@@ -146,16 +211,22 @@ impl Page {
 
     fn join(&mut self, ui: &mut Ui, hosting: Option<bool>) {
         if hosting != Some(false) {
-            hint(ui, "Du brauchst den Code vom Host und dieselbe Mod in derselben Version.");
+            if self.invited {
+                line(ui, theme::GOOD, "Einladung übernommen");
+                hint(ui, "Klick auf Verbinden, wenn du weißt, von wem sie ist. Du brauchst dieselbe Mod in derselben Version.");
+            } else {
+                hint(ui, "Du brauchst den Link oder Code vom Host und dieselbe Mod in derselben Version.");
+            }
             let field = egui::TextEdit::singleline(&mut self.code)
-                .hint_text(RichText::new("Code vom Host").color(theme::hint()))
+                .hint_text(RichText::new("Link oder Code vom Host").color(theme::hint()))
                 .margin(Margin::symmetric(10, 8))
                 .desired_width(ui.available_width());
             let field = ui.add_enabled(hosting.is_none(), field);
+            self.invited &= !field.changed();
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let ready = hosting.is_none() && !self.code.trim().is_empty();
             if primary(ui, ready, icon::CONNECT, "Verbinden") || enter && ready {
-                self.error = None;
+                (self.error, self.invited) = (None, false);
                 match Tunnel::join(&self.code) {
                     Ok(tunnel) => self.tunnel = Some(tunnel),
                     Err(e) => self.error = Some(e),
@@ -163,46 +234,39 @@ impl Page {
             }
             return;
         }
-        match self.tunnel.as_ref().and_then(|t| t.peers().first().map(way)) {
-            Some((color, text)) => {
-                line(ui, color, &text);
-                hint(ui, "Geh in EM4 auf Multiplayer, Spiel beitreten, LAN. Steht das Spiel dort nicht, nimm Direkt-IP und gib diese Adresse ein. Lass den Hub offen.");
+        let Some(tunnel) = &self.tunnel else { return };
+        let (peers, playing) = (tunnel.peers(), tunnel.visits().iter().any(|v| v.found.get() == Some(&Found::Game) && v.over.get().is_none()));
+        if peers.is_empty() {
+            waiting(ui, "Verbinde mit dem Host");
+        } else {
+            status(ui, tunnel, &peers);
+            if !playing {
                 self.copy_field(ui, ADDRESS, 22.0);
-                if let Some(visit) = self.tunnel.as_ref().and_then(Tunnel::visit) {
-                    last_visit(ui, &visit);
-                }
             }
-            None => waiting(ui, "Verbinde mit dem Host"),
         }
         if stop(ui, "Trennen") {
             self.tunnel = None;
         }
     }
 
-    fn relay(&mut self, ui: &mut Ui, busy: bool) {
-        hint(ui, "Klappt keine direkte Verbindung, läuft das Spiel über ein Relay. Leer nimmt der Hub die öffentlichen von iroh. Nur der Host stellt das ein, der Code sagt es den anderen.");
-        let field = egui::TextEdit::singleline(&mut self.relay)
-            .hint_text(RichText::new("relay.beispiel.de").color(theme::hint()))
-            .margin(Margin::symmetric(10, 8))
-            .desired_width(ui.available_width());
-        if ui.add_enabled(!busy, field).changed() {
-            write_setting(REG_RELAY, self.relay.trim());
-        }
-        if !self.relay.trim().is_empty() && tunnel::read_relay(&self.relay).is_none() {
-            warning(ui, "Das ist keine gültige Adresse, der Hub nimmt die öffentlichen Relays.");
-        }
+    fn copied(&self, text: &str) -> bool {
+        self.copied.as_ref().is_some_and(|(what, at)| what == text && at.elapsed() < Duration::from_millis(1500))
+    }
+
+    fn copy(&mut self, ui: &Ui, text: &str) {
+        ui.ctx().copy_text(text.into());
+        self.copied = Some((text.into(), Instant::now()));
+        ui.ctx().request_repaint_after(Duration::from_millis(1600));
     }
 
     /// A click copies it.
     fn copy_field(&mut self, ui: &mut Ui, text: &str, size: f32) {
-        let copied = self.copied.is_some_and(|at| at.elapsed() < Duration::from_millis(1500));
+        let copied = self.copied(text);
         let (shown, color) = if copied { (with_icon(icon::CHECK, "Kopiert"), theme::GOOD_TEXT) } else { (text.to_string(), theme::STRONG) };
         let font = if copied { egui::FontId::proportional(14.0) } else { egui::FontId::monospace(size) };
         let label = egui::Button::new(RichText::new(shown).font(font).color(color)).wrap().fill(theme::field()).corner_radius(6);
         if ui.add(label.min_size(vec2(ui.available_width(), 52.0))).on_hover_text("Klicken kopiert").clicked() {
-            ui.ctx().copy_text(text.into());
-            self.copied = Some(Instant::now());
-            ui.ctx().request_repaint_after(Duration::from_millis(1600));
+            self.copy(ui, text);
         }
     }
 }
@@ -219,10 +283,15 @@ mod tests {
         }
     }
 
-    /// The columns of the smallest window the hub allows.
+    /// Left edges of the columns in the smallest window the hub allows.
+    const COLUMNS: [f32; 2] = [40.0, 400.0];
+
     fn drawn(tunnel: Option<Tunnel>) -> String {
-        let columns = [40.0, 400.0].map(|x| egui::Rect::from_min_size(egui::pos2(x, 0.0), vec2(330.0, 900.0)));
-        let mut page = Page { tunnel, code: String::new(), relay: String::new(), error: None, copied: None };
+        shown(Page { tunnel, ..Page::new() })
+    }
+
+    fn shown(mut page: Page) -> String {
+        let columns = COLUMNS.map(|x| egui::Rect::from_min_size(egui::pos2(x, 0.0), vec2(330.0, 900.0)));
         let ctx = egui::Context::default();
         window::style(&ctx);
         let mut found = Vec::new();
@@ -231,7 +300,12 @@ mod tests {
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| page.show(ui, columns[0], columns[1]));
             out.textures_delta.clear();
             found.clear();
-            out.shapes.iter().for_each(|s| texts(&s.shape, &mut found));
+            for s in &out.shapes {
+                let from = found.len();
+                texts(&s.shape, &mut found);
+                // A field shows only part of a long code.
+                found[from..].iter_mut().for_each(|(_, at)| *at = at.intersect(s.clip_rect));
+            }
         }
         for (text, at) in &found {
             assert!(columns.iter().any(|c| at.left() >= c.left() - 1.0 && at.right() <= c.right() + 1.0), "sticks out: {text}");
@@ -243,16 +317,58 @@ mod tests {
     fn every_state_fits_and_says_what_to_do() {
         let idle = drawn(None);
         assert!(idle.contains("Sitzung hosten") && idle.contains("Verbinden"), "{idle}");
-        let code = format!("{}@relay.example.org", "a1".repeat(32));
+        let code = format!("{}@{}", "a1".repeat(32), tunnel::RELAY);
         let hosting = drawn(Some(Tunnel::pretend(true, Some(&code))));
         assert!(hosting.contains(&code) && hosting.contains("Noch niemand verbunden") && hosting.contains("Sitzung beenden"), "{hosting}");
         assert!(drawn(Some(Tunnel::pretend(true, None))).contains("Code wird geholt"));
-        let visited = |found| drawn(Some(Tunnel::pretend(true, Some(&code)).pretend_visit(found)));
-        let played = visited(Found::Game);
-        assert!(played.contains("75 Byte zum Host, 0 Byte zurück, getrennt nach 0 s"), "{played}");
+        assert!(!hosting.contains("öffentlichen Relays") && hosting.contains("Einladungslink kopieren"), "{hosting}");
+        assert!(drawn(Some(Tunnel::pretend(true, Some(&code[..64])))).contains("öffentlichen Relays"));
+        let visited = |found, over| drawn(Some(Tunnel::pretend(true, Some(&code)).pretend_visit(found, over)));
+        assert!(visited(Found::Game, false).contains("Ein Mitspieler ist im Spiel\nSeit 0 Sekunden."));
+        assert!(visited(Found::Game, true).contains("endete nach 0 Sekunden"));
         for found in Found::ALL.into_iter().filter(|f| *f != Found::Game) {
-            assert!(visited(found).contains("Beitritt ging nicht"), "{found:?}");
+            assert!(visited(found, true).contains("Beitritt ging nicht"), "{found:?}");
         }
         assert!(drawn(Some(Tunnel::pretend(false, None))).contains("Trennen"));
+    }
+
+    #[test]
+    fn a_link_fills_in_the_code_but_does_not_connect() {
+        let code = "a1".repeat(32);
+        let mut page = Page::new();
+        page.invite(&format!("em4hub://mitspielen/{code}"));
+        assert!(page.code == code && !page.busy());
+        assert!(shown(page).contains("Einladung übernommen"));
+
+        let mut page = Page { tunnel: Some(Tunnel::pretend(false, None)), ..Page::new() };
+        page.invite(&code);
+        assert!(shown(page).contains("Beende zuerst die laufende Sitzung"));
+        let mut page = Page::new();
+        page.invite("em4hub://mitspielen/abc");
+        assert!(page.code.is_empty() && shown(page).contains("nicht vollständig"));
+    }
+
+    #[test]
+    fn the_way_fits_with_four_players() {
+        let ctx = egui::Context::default();
+        window::style(&ctx);
+        let (mut found, mut width) = (Vec::new(), 0.0);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_max_width(270.0);
+                width = ui.max_rect().width();
+                way(ui, "3: ", &Peer { direct: Some(false), delay: Duration::from_millis(188), received: 104_333_312, sent: 104_333_312 });
+            });
+            out.textures_delta.clear();
+            found.clear();
+            out.shapes.iter().for_each(|s| texts(&s.shape, &mut found));
+        }
+        assert!(found.len() == 3 && found[0].1.right() < found[2].1.left() && width <= 270.0, "{found:?}");
+    }
+
+    #[test]
+    fn a_time_reads_as_one_says_it() {
+        let text = |s| span(Duration::from_secs(s));
+        assert_eq!([text(1), text(59), text(60), text(719), text(3900)], ["1 Sekunde", "59 Sekunden", "1 Minute", "11 Minuten", "1 Std. 5 Min."]);
     }
 }

@@ -3,16 +3,14 @@
 //! What the game calls into its network to fill the list "LAN" goes the same way.
 
 use std::future::Future;
-use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Builder, Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl};
 use socket2::{Domain, Socket, Type};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional, join};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -24,6 +22,8 @@ const GAME_PORT: u16 = 58282;
 const SEARCH_PORT: u16 = 12345;
 const ALPN: &[u8] = b"em4-hub-tunnel/4";
 const PATIENCE: Duration = Duration::from_secs(30);
+/// Helps the hubs find each other and carries the round where they can't reach each other.
+pub const RELAY: &str = "relay.elbmp.de";
 /// The first byte of a stream.
 const PLAY: u8 = 0;
 const SEARCH: u8 = 1;
@@ -33,7 +33,8 @@ struct State {
     /// What the others enter; there once the host can be reached.
     code: Option<String>,
     links: Vec<Connection>,
-    visit: Option<Arc<Visit>>,
+    /// Those who are playing, and the last to come.
+    visits: Vec<Arc<Visit>>,
     ended: Option<String>,
 }
 
@@ -41,7 +42,8 @@ pub struct Peer {
     /// Not through a relay. None while that isn't settled.
     pub direct: Option<bool>,
     pub delay: Duration,
-    pub bytes: u64,
+    pub received: u64,
+    pub sent: u64,
 }
 
 /// What the host's hub found when a player wanted to join. Goes to the player's hub as one byte.
@@ -69,10 +71,8 @@ impl Found {
 
 /// The last time a player's game wanted to join, to see how far it came.
 pub struct Visit {
-    began: Instant,
+    pub began: Instant,
     pub found: OnceLock<Found>,
-    pub to_host: AtomicU64,
-    pub to_player: AtomicU64,
     /// How long it lasted.
     pub over: OnceLock<Duration>,
 }
@@ -82,11 +82,11 @@ impl Visit {
         let visit = Arc::new(Visit {
             began: Instant::now(),
             found: OnceLock::new(),
-            to_host: AtomicU64::new(0),
-            to_player: AtomicU64::new(0),
             over: OnceLock::new(),
         });
-        state.lock().unwrap().visit = Some(visit.clone());
+        let visits = &mut state.lock().unwrap().visits;
+        visits.retain(|v| v.over.get().is_none());
+        visits.push(visit.clone());
         visit
     }
 
@@ -103,12 +103,12 @@ pub struct Tunnel {
 }
 
 impl Tunnel {
-    /// `relay` is a server of our own, without one the public relays of iroh help out.
-    pub fn host(relay: Option<RelayUrl>) -> Self {
-        Self::run(true, builder(relay.as_ref()), async move |endpoint, state| {
+    /// Without our relay the public ones of iroh help out.
+    pub fn host() -> Self {
+        Self::run(true, || relay_answers().then(relay), async |endpoint, relay, state| {
             let online = timeout(PATIENCE, endpoint.online()).await;
-            online.map_err(|_| "Kein Vermittlungsserver erreichbar. Prüf deine Internetverbindung und das Relay.")?;
-            state.lock().unwrap().code = Some(code(endpoint.id(), relay.as_ref()));
+            online.map_err(|_| "Kein Vermittlungsserver erreichbar. Prüf deine Internetverbindung.")?;
+            state.lock().unwrap().code = Some(code(endpoint.id(), relay.is_some()));
             serve(endpoint, game_here, (Ipv4Addr::LOCALHOST, SEARCH_PORT).into(), state).await;
             Ok(())
         })
@@ -116,16 +116,19 @@ impl Tunnel {
 
     pub fn join(code: &str) -> Result<Self, String> {
         let (host, relay) = read_code(code).ok_or("Das ist kein vollständiger Code. Kopier ihn beim Host noch einmal.")?;
-        let builder = builder(relay.as_ref());
-        let to = relay.into_iter().fold(EndpointAddr::new(host), EndpointAddr::with_relay_url);
-        Ok(Self::run(false, builder, async move |endpoint, state| {
+        let to = relay.clone().into_iter().fold(EndpointAddr::new(host), EndpointAddr::with_relay_url);
+        Ok(Self::run(false, || relay, async move |endpoint, _, state| {
             let door = TcpListener::bind((Ipv4Addr::LOCALHOST, GAME_PORT)).await;
             let door = door.map_err(|e| format!("Port {GAME_PORT} ist belegt. Hostet EM4 auf diesem Rechner gerade selbst? ({e})"))?;
             enter(endpoint, to, door, ears().await, state).await
         }))
     }
 
-    fn run<F>(hosting: bool, builder: Builder, work: impl FnOnce(Endpoint, Arc<Mutex<State>>) -> F + Send + 'static) -> Self
+    fn run<F>(
+        hosting: bool,
+        relay: impl FnOnce() -> Option<RelayUrl> + Send + 'static,
+        work: impl FnOnce(Endpoint, Option<RelayUrl>, Arc<Mutex<State>>) -> F + Send + 'static,
+    ) -> Self
     where
         F: Future<Output = Result<(), String>>,
     {
@@ -133,11 +136,12 @@ impl Tunnel {
         let (stop, mut stopped) = oneshot::channel();
         let shared = state.clone();
         std::thread::spawn(move || {
+            let relay = relay();
             let ended = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
                 Ok(runtime) => runtime.block_on(async {
-                    let endpoint = builder.bind().await.map_err(|e| format!("Netzwerk nicht verfügbar: {e}"))?;
+                    let endpoint = builder(relay.as_ref()).bind().await.map_err(|e| format!("Netzwerk nicht verfügbar: {e}"))?;
                     let result = tokio::select! {
-                        result = work(endpoint.clone(), shared.clone()) => result,
+                        result = work(endpoint.clone(), relay, shared.clone()) => result,
                         _ = &mut stopped => Ok(()),
                     };
                     // Says goodbye, else the others wait for the timeout.
@@ -160,11 +164,12 @@ impl Tunnel {
     }
 
     #[cfg(test)]
-    pub fn pretend_visit(self, found: Found) -> Self {
+    pub fn pretend_visit(self, found: Found, over: bool) -> Self {
         let visit = Visit::begin(&self.state);
         visit.found.set(found).unwrap();
-        visit.to_host.store(75, Relaxed);
-        visit.end();
+        if over {
+            visit.end();
+        }
         self
     }
 
@@ -172,8 +177,9 @@ impl Tunnel {
         self.state.lock().unwrap().code.clone()
     }
 
-    pub fn visit(&self) -> Option<Arc<Visit>> {
-        self.state.lock().unwrap().visit.clone()
+    /// The last one is the last to come.
+    pub fn visits(&self) -> Vec<Arc<Visit>> {
+        self.state.lock().unwrap().visits.clone()
     }
 
     /// Why it is over, if not because the player ended it.
@@ -195,7 +201,8 @@ fn peer(link: &Connection) -> Peer {
     Peer {
         direct: path.as_ref().map(|p| !p.is_relay()),
         delay: path.as_ref().map(|p| p.rtt()).unwrap_or_default(),
-        bytes: stats.udp_tx.bytes + stats.udp_rx.bytes,
+        received: stats.udp_rx.bytes,
+        sent: stats.udp_tx.bytes,
     }
 }
 
@@ -208,26 +215,38 @@ fn builder(relay: Option<&RelayUrl>) -> Builder {
     builder.alpns(vec![ALPN.to_vec()])
 }
 
-/// "relay.example.org" or a whole address.
-pub fn read_relay(text: &str) -> Option<RelayUrl> {
-    let text = text.trim().trim_end_matches('/');
-    let url = if text.contains("://") { text.to_string() } else { format!("https://{text}") };
-    url.parse().ok().filter(|_| !text.is_empty())
+fn relay() -> RelayUrl {
+    format!("https://{RELAY}").parse().expect("a valid address")
 }
 
-fn code(host: EndpointId, relay: Option<&RelayUrl>) -> String {
-    let Some(relay) = relay else { return host.to_string() };
-    let relay = relay.to_string();
-    let relay = relay.strip_prefix("https://").unwrap_or(&relay);
-    format!("{host}@{}", relay.trim_end_matches(['/', '.']))
+fn relay_answers() -> bool {
+    let http: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into();
+    http.get(format!("https://{RELAY}/healthz")).call().is_ok()
 }
 
-fn read_code(code: &str) -> Option<(EndpointId, Option<RelayUrl>)> {
-    let code: String = code.split_whitespace().collect();
+fn code(host: EndpointId, our_relay: bool) -> String {
+    if our_relay { format!("{host}@{RELAY}") } else { host.to_string() }
+}
+
+/// What stands in a code, or in a link with one. Another relay than ours is none: a stranger's link
+/// must not send the hub to any server it likes.
+fn read_code(text: &str) -> Option<(EndpointId, Option<RelayUrl>)> {
+    let code = bare_code(text);
     match code.split_once('@') {
-        Some((host, relay)) => Some((host.parse().ok()?, Some(read_relay(relay)?))),
+        Some((host, RELAY)) => Some((host.parse().ok()?, Some(relay()))),
+        Some(_) => None,
         None => Some((code.parse().ok()?, None)),
     }
+}
+
+pub fn is_code(text: &str) -> bool {
+    read_code(text).is_some()
+}
+
+/// A link carries its code at the end. Chats break lines and some encode the "@".
+pub fn bare_code(text: &str) -> String {
+    let text: String = text.split_whitespace().collect();
+    text.trim_end_matches('/').rsplit(['#', '/']).next().unwrap_or_default().replace("%40", "@")
 }
 
 /// Who waits for connections on this machine: process and address.
@@ -300,8 +319,7 @@ where
                             if send.write_u8(found as u8).await.is_ok()
                                 && let Ok(game) = game
                             {
-                                let (player, host) = (&visit.to_player, &visit.to_host);
-                                pump(game, send, recv, player, host).await;
+                                pump(game, send, recv).await;
                             }
                             visit.end();
                         }
@@ -425,7 +443,7 @@ async fn enter(
                     let stream = timeout(PATIENCE, stream).await.ok().flatten();
                     let _ = visit.found.set(stream.as_ref().map_or(Found::Silence, |(found, ..)| *found));
                     if let Some((Found::Game, send, recv)) = stream {
-                        pump(game, send, recv, &visit.to_host, &visit.to_player).await;
+                        pump(game, send, recv).await;
                     }
                     visit.end();
                 });
@@ -434,24 +452,9 @@ async fn enter(
     }
 }
 
-/// Counts what left the game and what reached it.
-async fn pump(mut game: TcpStream, mut send: SendStream, mut recv: RecvStream, left: &AtomicU64, came: &AtomicU64) {
+async fn pump(mut game: TcpStream, send: SendStream, recv: RecvStream) {
     let _ = game.set_nodelay(true);
-    let (mut from, mut to) = game.split();
-    let _ = tokio::try_join!(carry(&mut from, &mut send, left), carry(&mut recv, &mut to, came));
-}
-
-async fn carry(from: &mut (impl AsyncRead + Unpin), to: &mut (impl AsyncWrite + Unpin), count: &AtomicU64) -> io::Result<()> {
-    let mut some = [0; 16384];
-    loop {
-        match from.read(&mut some).await? {
-            0 => return to.shutdown().await,
-            len => {
-                to.write_all(&some[..len]).await?;
-                count.fetch_add(len as u64, Relaxed);
-            }
-        }
-    }
+    let _ = copy_bidirectional(&mut game, &mut join(recv, send)).await;
 }
 
 #[cfg(test)]
@@ -530,9 +533,9 @@ mod tests {
         assert_eq!(play(a).await, a_ip, "and knows them again");
         let peers: Vec<Peer> = state.lock().unwrap().links.iter().map(peer).collect();
         assert_eq!(peers.len(), 2);
-        assert!(peers.iter().all(|p| p.direct == Some(true) && p.bytes > 200_000));
+        assert!(peers.iter().all(|p| p.direct == Some(true) && p.received > 200_000 && p.sent > 200_000));
         for state in [&state, &a_state] {
-            let visit = state.lock().unwrap().visit.clone().unwrap();
+            let visit = state.lock().unwrap().visits.last().unwrap().clone();
             timeout(PATIENCE, async {
                 while visit.over.get().is_none() {
                     sleep(Duration::from_millis(20)).await;
@@ -541,7 +544,6 @@ mod tests {
             .await
             .expect("the visit's end");
             assert_eq!(visit.found.get(), Some(&Found::Game));
-            assert_eq!((visit.to_host.load(Relaxed), visit.to_player.load(Relaxed)), (200_000, 200_004), "with the greeting");
         }
 
         host.close().await;
@@ -565,7 +567,7 @@ mod tests {
         let read = timeout(PATIENCE, game.read(&mut [0; 4])).await.expect("the door closes again");
         assert!(matches!(read, Ok(0) | Err(_)));
         for state in [state, player] {
-            assert_eq!(state.lock().unwrap().visit.as_ref().unwrap().found.get(), Some(&Found::Reserved));
+            assert_eq!(state.lock().unwrap().visits.last().unwrap().found.get(), Some(&Found::Reserved));
         }
     }
 
@@ -627,16 +629,17 @@ mod tests {
     #[test]
     fn a_code_names_the_host_and_its_relay() {
         let host = iroh::SecretKey::generate().public();
-        let relay = read_relay(" relay.example.org/ ").unwrap();
-        assert_eq!(read_code(&code(host, None)), Some((host, None)));
-        assert_eq!(code(host, Some(&relay)), format!("{host}@relay.example.org"));
-        assert_eq!(read_code(&format!(" {host}@relay.\nexample.org ")), Some((host, Some(relay))), "broken by a chat");
-        let local = read_relay("http://127.0.0.1:3340").unwrap();
-        assert_eq!(read_code(&code(host, Some(&local))), Some((host, Some(local))));
-        for wrong in ["", "abc", &host.to_string()[..60], &format!("{host}@"), "@relay.example.org"] {
-            assert_eq!(read_code(wrong), None, "{wrong}");
+        let (public, ours) = (code(host, false), code(host, true));
+        assert_eq!(read_code(&public), Some((host, None)));
+        assert_eq!(ours, format!("{host}@relay.elbmp.de"));
+        let broken = ours.replace("relay.", " relay.\n");
+        for text in [&ours, &format!("https://elbmp.de/mitspielen#{ours}"), &format!("em4hub://mitspielen/{}/", ours.replace('@', "%40")), &broken] {
+            assert_eq!(read_code(text), Some((host, Some(relay()))), "{text}");
+            assert_eq!(bare_code(text), ours);
         }
-        assert_eq!(read_relay("  "), None);
+        for wrong in ["", "abc", "https://elbmp.de/mitspielen", &public[..60], &format!("{host}@"), &format!("{host}@relay.example.org"), "@relay.elbmp.de"] {
+            assert!(!is_code(wrong), "{wrong}");
+        }
     }
 
     /// `EM4_RELAY=http://127.0.0.1:3340 cargo test relay -- --ignored`, or `public`. Everything
@@ -644,15 +647,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs a relay"]
     async fn a_round_goes_through_a_relay() {
-        let relay = read_relay(&std::env::var("EM4_RELAY").unwrap()).filter(|r| r.host_str() != Some("public"));
+        let relay = std::env::var("EM4_RELAY").ok().filter(|r| r != "public").map(|r| r.parse::<RelayUrl>().unwrap());
         let bind = || builder(relay.as_ref()).clear_ip_transports().bind();
         let host = bind().await.unwrap();
         timeout(PATIENCE, host.online()).await.expect("a relay");
-        let (id, relay) = read_code(&code(host.id(), relay.as_ref())).unwrap();
+        let id = host.id();
         let state = Arc::<Mutex<State>>::default();
         let game_at = game().await;
         tokio::spawn(serve(host, here(vec![game_at]), game_at, state.clone()));
-        let to = relay.into_iter().fold(EndpointAddr::new(id), EndpointAddr::with_relay_url);
+        let to = relay.clone().into_iter().fold(EndpointAddr::new(id), EndpointAddr::with_relay_url);
         let (at, _) = joined(bind().await.unwrap(), to).await;
         play(at).await;
         let peers: Vec<Peer> = state.lock().unwrap().links.iter().map(peer).collect();

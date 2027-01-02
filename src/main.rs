@@ -11,6 +11,7 @@ mod gamecfg;
 mod images;
 mod layout;
 mod mods;
+mod invite;
 mod multiplayer;
 mod notes;
 mod publish;
@@ -281,6 +282,11 @@ struct AdapterApp {
 }
 
 impl AdapterApp {
+    fn open_invite(&mut self, link: &str) {
+        self.tab = Tab::Multiplayer;
+        self.multiplayer.invite(link);
+    }
+
     fn new(ctx: &egui::Context, publish: bool) -> Self {
         let mut app = AdapterApp {
             pin: String::new(),
@@ -1365,6 +1371,11 @@ impl eframe::App for AdapterApp {
             let windowed = self.game_cfg.as_ref().is_ok_and(|cfg| !cfg.settings().fullscreen);
             game::FRAMELESS.store(self.frameless && windowed, Ordering::Relaxed);
             self.game_checked = Some(Instant::now());
+            if let Some(link) = invite::take() {
+                self.open_invite(&link);
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
             if was_running && !self.game_running {
                 self.load_game();
                 self.keep_crash_log();
@@ -1540,6 +1551,11 @@ fn main() -> eframe::Result {
     if update::take_new_name() {
         return Ok(());
     }
+    let link = invite::from_args(&args);
+    if link.is_some_and(invite::hand_over) {
+        return Ok(());
+    }
+    invite::register();
     settings::move_in();
     let publish = args.iter().any(|a| a == "--publish");
     let day = args.iter().skip_while(|a| *a != "--date").nth(1).and_then(|d| d.parse().ok());
@@ -1550,6 +1566,9 @@ fn main() -> eframe::Result {
             window::style(&cc.egui_ctx);
             let mut app = AdapterApp::new(&cc.egui_ctx, publish);
             app.day = day;
+            if let Some(link) = link {
+                app.open_invite(link);
+            }
             Ok(Box::new(app))
         }),
     )
