@@ -1756,6 +1756,11 @@ impl eframe::App for AdapterApp {
                                 }
                             }
                             card(ui, "Spieldateien", |ui| self.steam_check(ui));
+                        });
+                    });
+                    ui.scope_builder(in_rect(right), |ui| {
+                        egui::ScrollArea::vertical().id_salt("game_right").show(ui, |ui| {
+                            card(ui, "Grafik und Ton (em4.cfg)", |ui| self.game_settings(ui));
                             card(ui, "Logs", |ui| self.logs(ui));
                             card(ui, "Companion", |ui| {
                                 let hint = "Neben dem laufenden Spiel und auf langsamen Rechnern steht die Bewegung still.";
@@ -1764,11 +1769,6 @@ impl eframe::App for AdapterApp {
                                 }
                                 self.discord_status(ui);
                             });
-                        });
-                    });
-                    ui.scope_builder(in_rect(right), |ui| {
-                        egui::ScrollArea::vertical().id_salt("game_right").show(ui, |ui| {
-                            card(ui, "Grafik und Ton (em4.cfg)", |ui| self.game_settings(ui));
                         });
                     });
                 }
