@@ -153,7 +153,7 @@ impl Tab {
             Tab::Submod(_) => ("Modifikationen", "Installieren und aktuell halten"),
             Tab::Access => ("Zugänge", "Für Tester: Vorabversionen freischalten"),
             Tab::Publish => ("Veröffentlichen", "Neue Version einer Modifikation hochladen"),
-            Tab::News => ("Neuigkeiten", "Änderungen an Modifikationen, Hub und Leitstelle"),
+            Tab::News => ("Neuigkeiten", "Änderungen an Modifikationen, Companion und Leitstelle"),
             Tab::Game => ("Spiel", "Ordner, Oberfläche und Einstellungen von Emergency 4"),
         }
     }
@@ -418,7 +418,7 @@ impl AdapterApp {
         let news = self.hub_news.clone();
         std::thread::spawn(move || match update::history() {
             Ok(list) => *news.lock().unwrap() = list,
-            Err(e) => log_error(&format!("Hub-Neuigkeiten: {e}")),
+            Err(e) => log_error(&format!("Companion-Neuigkeiten: {e}")),
         });
         let news = self.dispatch_news.clone();
         std::thread::spawn(move || match mods::fetch_dispatch_news(&mods::server()) {
@@ -775,7 +775,7 @@ impl AdapterApp {
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add(egui::Label::new(RichText::new("EM4 Dispatch Hub").size(15.0).family(theme::bold()).color(theme::STRONG)).selectable(false));
+                ui.add(egui::Label::new(RichText::new("EM4 Companion").size(15.0).family(theme::bold()).color(theme::STRONG)).selectable(false));
                 ui.add(egui::Label::new(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(11.0).color(theme::dim())).selectable(false));
             });
         });
@@ -923,9 +923,9 @@ impl AdapterApp {
                     let blocked = self.update_blocked();
                     let hover = match blocked {
                         Some(when) => format!("Version {version} ist geladen. Installieren kannst du sie {when}."),
-                        None => format!("Version {version} installieren. Der Hub startet neu."),
+                        None => format!("Version {version} installieren. Der Companion startet neu."),
                     };
-                    let button = chip(line(icon::DOWNLOAD, theme::WARN_TEXT, &format!("Hub-Update {version}")));
+                    let button = chip(line(icon::DOWNLOAD, theme::WARN_TEXT, &format!("Companion-Update {version}")));
                     if ui.add_enabled(blocked.is_none(), button).on_hover_text(&hover).on_disabled_hover_text(&hover).clicked() {
                         self.apply_update(true);
                     }
@@ -1040,8 +1040,8 @@ impl AdapterApp {
             }
             let open_crash = ui
                 .add_enabled(crashed_at.is_some(), egui::Button::new(with_icon(icon::WARN, "Letzter Absturz")))
-                .on_hover_text("Das Log vom letzten Absturz. War der Hub dabei mit der Leitstelle verbunden, hat er es auch an deren Betreiber geschickt, ohne Namen und IP-Adressen. Hast du eine Beta installiert, stehen am Ende auch der Grund, soweit Windows ihn kennt, und wie viel Speicher das Spiel belegt hat.")
-                .on_disabled_hover_text("Noch kein Absturz. Stürzt das Spiel ab, während der Hub offen ist, liegt hier das Log.");
+                .on_hover_text("Das Log vom letzten Absturz. War der Companion dabei mit der Leitstelle verbunden, hat er es auch an deren Betreiber geschickt, ohne Namen und IP-Adressen. Hast du eine Beta installiert, stehen am Ende auch der Grund, soweit Windows ihn kennt, und wie viel Speicher das Spiel belegt hat.")
+                .on_disabled_hover_text("Noch kein Absturz. Stürzt das Spiel ab, während der Companion offen ist, liegt hier das Log.");
             if open_crash.clicked() {
                 shell_open(&crash.display().to_string());
             }
@@ -1307,7 +1307,7 @@ fn compat_card(ui: &mut Ui, state: game::Compat, writable: bool, failed: bool) -
         Compat::AsksAllUsers => (
             warn,
             "Windows fragt bei jedem Start nach",
-            "Die Kompatibilität ist für alle Benutzer eingestellt, das kann der Hub nicht ändern. Nimm die Haken in den Eigenschaften der Spiel-Exe \
+            "Die Kompatibilität ist für alle Benutzer eingestellt, das kann der Companion nicht ändern. Nimm die Haken in den Eigenschaften der Spiel-Exe \
              unter „Kompatibilität“, „Einstellungen für alle Benutzer ändern“ heraus.",
             None,
         ),
@@ -1327,13 +1327,13 @@ fn compat_card(ui: &mut Ui, state: game::Compat, writable: bool, failed: bool) -
         Compat::Asks => (
             warn,
             "Windows fragt bei jedem Start nach",
-            "Das liegt an der Kompatibilität, meist am XP-Modus. Der Hub kann ihn so eintragen, dass die Abfrage wegfällt, auch beim Start über Steam oder die Verknüpfung.",
+            "Das liegt an der Kompatibilität, meist am XP-Modus. Der Companion kann ihn so eintragen, dass die Abfrage wegfällt, auch beim Start über Steam oder die Verknüpfung.",
             Some((true, "Abfrage abschalten")),
         ),
         Compat::NoXp => (
             warn,
             "XP-Modus ist nicht eingestellt",
-            "Viele stellen ihn für EM4 ein. Der Hub trägt ihn so ein, dass Windows nicht nach Adminrechten fragt.",
+            "Viele stellen ihn für EM4 ein. Der Companion trägt ihn so ein, dass Windows nicht nach Adminrechten fragt.",
             Some((true, "XP-Modus eintragen")),
         ),
     };
@@ -1451,7 +1451,7 @@ fn display_combo(ui: &mut Ui, s: &mut Settings, frameless: &mut bool) {
             }
         }
     }).response.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Randlos füllt das Spiel den Bildschirm und du wechselst ohne Umschalten zu anderen Fenstern. Der Hub muss dafür offen sein, minimiert reicht.");
+        .on_hover_text("Randlos füllt das Spiel den Bildschirm und du wechselst ohne Umschalten zu anderen Fenstern. Der Companion muss dafür offen sein, minimiert reicht.");
 }
 
 /// Lists every common size, plus the screen's own and whatever the config holds now.
@@ -1647,7 +1647,7 @@ impl eframe::App for AdapterApp {
                             }
                             card(ui, "Spieldateien", |ui| self.steam_check(ui));
                             card(ui, "Logs", |ui| self.logs(ui));
-                            card(ui, "Hub", |ui| {
+                            card(ui, "Companion", |ui| {
                                 let hint = "Neben dem laufenden Spiel und auf langsamen Rechnern steht die Bewegung still.";
                                 if ui.checkbox(&mut self.seasonal, "Schnee, Feuerwerk und Ähnliches zur Jahreszeit").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).changed() {
                                     write_setting(REG_SEASON, if self.seasonal { "1" } else { "0" });
@@ -1699,13 +1699,14 @@ fn main() -> eframe::Result {
     if link.is_some_and(invite::hand_over) {
         return Ok(());
     }
+    update::forget_shown_name();
     invite::register();
     settings::move_in();
     let publish = args.iter().any(|a| a == "--publish");
     let day = args.iter().skip_while(|a| *a != "--date").nth(1).and_then(|d| d.parse().ok());
     eframe::run_native(
         "AUBLst Adapter",
-        window::options("Hub", "EM4 Dispatch Hub", [1140.0, 730.0], [960.0, 560.0]),
+        window::options("Hub", "EM4 Companion", [1140.0, 730.0], [960.0, 560.0]),
         Box::new(|cc| {
             window::style(&cc.egui_ctx);
             let mut app = AdapterApp::new(&cc.egui_ctx, publish);

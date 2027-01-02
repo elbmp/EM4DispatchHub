@@ -1710,7 +1710,7 @@ mod tests {
         s.api = Api::V2(url.replace("api.php", "adapter.php/v2"));
         s.mod_id = "AUBPlus".into();
         s.handshake("1|x").unwrap();
-        s.note(Level::Info, "Hub gestartet");
+        s.note(Level::Info, "Companion gestartet");
         let mut batch = Batch::default();
         batch.process_line(&format!(r#"{MARKER}v{{"game_vehicle_id":"1","status":2}}"#));
         let mut t = Ticker { unacked: Vec::new(), next: Instant::now() };
@@ -1719,7 +1719,7 @@ mod tests {
         tick(&s, &mut batch, &mut t, &mut sending);
         assert!(!batch.has_data(), "the server took the batch");
         assert_eq!(t.unacked, ["7"]);
-        assert!(!s.shared.lock().unwrap().outbox.iter().any(|e| e["text"] == "Hub gestartet"), "the log went out");
+        assert!(!s.shared.lock().unwrap().outbox.iter().any(|e| e["text"] == "Companion gestartet"), "the log went out");
         tick(&s, &mut batch, &mut t, &mut sending);
         assert_eq!(t.unacked, ["7"], "a database outage keeps the ack");
         assert!(s.shared.lock().unwrap().server_down_since.is_some());
@@ -1742,7 +1742,7 @@ mod tests {
         assert_eq!(bodies[0]["ack"], json!([]));
         assert_eq!(bodies[0]["want_commands"], true);
         assert_eq!(bodies[0]["status"]["game_command"], 1);
-        assert_eq!(bodies[0]["log"][0]["text"], "Hub gestartet");
+        assert_eq!(bodies[0]["log"][0]["text"], "Companion gestartet");
         assert_eq!(bodies[1]["sync"], json!({}));
         assert_eq!(bodies[1]["ack"], json!(["7"]));
         assert_eq!(bodies[2]["ack"], json!(["7"]));

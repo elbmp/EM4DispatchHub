@@ -8,7 +8,7 @@ param(
   [string]$Try
 )
 $ErrorActionPreference = 'Stop'
-$repo, $tag, $name = 'elbmp/EM4DispatchHub', "v$Version", 'EM4DispatchHub.exe'
+$repo, $tag, $name = 'elbmp/EM4Companion', "v$Version", 'EM4DispatchHub.exe'
 function Check($what) { if ($LASTEXITCODE) { throw $what } }
 
 $cert = @(Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object { $_.Issuer -match 'Certum' -and $_.NotAfter -gt (Get-Date) })
@@ -30,7 +30,7 @@ try {
   }
   $exe = "$dir\signed\$name"
   Copy-Item $built $exe
-  & $signtool.FullName sign /sha1 $cert[0].Thumbprint /fd sha256 /tr http://time.certum.pl /td sha256 /d 'EM4 Dispatch Hub' $exe
+  & $signtool.FullName sign /sha1 $cert[0].Thumbprint /fd sha256 /tr http://time.certum.pl /td sha256 /d 'EM4 Companion' $exe
   Check 'Not signed. Is SimplySign Desktop connected?'
   & "$PSScriptRoot/signed.ps1" -File $exe -Built $built
   if ($Try) { Copy-Item $exe "$built.signed.exe" -Force; "Look at $built.signed.exe"; return }

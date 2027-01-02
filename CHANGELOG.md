@@ -1,6 +1,14 @@
-# Änderungen am EM4 Dispatch Hub
+# Änderungen am EM4 Companion
 
-Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
+Was hier unter einer Version steht, zeigt der Companion auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
+
+## 2.16.13
+
+### Neu
+- Der EM4 Dispatch Hub heißt jetzt EM4 Companion, denn mit Mods, Mehrspieler und Spielstart macht er längst mehr als die Leitstelle. Deine Einstellungen und Anmeldungen bleiben, und auch die Datei heißt weiter `EM4DispatchHub.exe`.
+
+### Verbessert
+- Windows-Firewall und Browser fragen jetzt nach „EM4 Companion“. Bei manchen stand dort noch der alte Name „aublst-adapter“.
 
 ## 2.16.12
 

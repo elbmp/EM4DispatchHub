@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 
 use base64::prelude::*;
 use serde_json::Value;
+use winreg::RegKey;
+use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
 
 use crate::adapter::{Level, Shared, log_error};
 use crate::mods::{Release, sha256_reader};
 
-const LATEST: &str = "https://api.github.com/repos/elbmp/EM4DispatchHub/releases/latest";
-const RELEASES: &str = "https://api.github.com/repos/elbmp/EM4DispatchHub/releases?per_page=50";
+const LATEST: &str = "https://api.github.com/repos/elbmp/EM4Companion/releases/latest";
+const RELEASES: &str = "https://api.github.com/repos/elbmp/EM4Companion/releases?per_page=50";
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 /// Belongs to the secret UPDATE_KEY that release.yml signs with. Without the matching key no hub
 /// takes an update any more, so a new one has to go out in a version signed with the old one.
@@ -210,6 +212,16 @@ pub fn take_new_name() -> bool {
         let _ = fs::rename(&new, &exe);
     }
     started
+}
+
+/// Windows remembers what an exe calls itself by its path and doesn't look again after an update, so
+/// the firewall and browsers went on asking about "aublst-adapter".
+pub fn forget_shown_name() {
+    let names = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
+    let names = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(names, KEY_SET_VALUE);
+    if let (Ok(names), Ok(exe)) = (names, std::env::current_exe()) {
+        let _ = names.delete_value(format!("{}.FriendlyAppName", exe.display()));
+    }
 }
 
 /// Where an exe under an old name should go: beside it, unless something already sits there.

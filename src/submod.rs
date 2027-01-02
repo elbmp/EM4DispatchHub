@@ -34,7 +34,7 @@ impl News {
     fn source(&self) -> &str {
         match &self.about {
             Topic::Submod(submod) => &submod.name,
-            Topic::Hub => "Hub",
+            Topic::Hub => "Companion",
             Topic::Dispatch => mods::DISPATCH,
         }
     }
@@ -352,7 +352,7 @@ impl AdapterApp {
             (_, Some(Err(text)), _) => Some((icon::BAD, theme::BAD_TEXT, text.clone())),
             (.., Some(text)) if update => Some((icon::WARN, theme::WARN_TEXT, text.clone())),
             _ if update && self.base_missing(channel) => {
-                Some((icon::INFO, theme::TEXT, format!("{} fehlt hier, der Hub lädt die nötigen Dateien mit.", channel.base_folder)))
+                Some((icon::INFO, theme::TEXT, format!("{} fehlt hier, der Companion lädt die nötigen Dateien mit.", channel.base_folder)))
             }
             _ => None,
         };
@@ -553,7 +553,7 @@ impl AdapterApp {
             }
         }
         let busy = self.catalog_busy.load(Ordering::SeqCst) || self.update_busy.load(Ordering::SeqCst);
-        let hover = format!("Nach Updates für Mod und Hub suchen. Zuletzt um {}.", self.checked.1);
+        let hover = format!("Nach Updates für Mod und Companion suchen. Zuletzt um {}.", self.checked.1);
         if ui.add_enabled(!busy, quiet(icon::REFRESH.into())).on_hover_text(&hover).on_disabled_hover_text("Suche läuft").clicked() {
             self.check_updates();
         }

@@ -110,7 +110,7 @@ impl AdapterApp {
                 egui::Button::new(label)
             };
             let in_browser = egui::Button::new(with_icon(icon::OPEN, "Im Browser")).corner_radius(6).min_size(vec2(browser, 40.0));
-            let hover = "In einem Fenster des Hubs. Größe und Platz merkt er sich.";
+            let hover = "In einem Fenster des Companions. Größe und Platz merkt er sich.";
             let opened = ui.add(open.corner_radius(6).min_size(size)).on_hover_text(hover).clicked().then(|| web::open(&url));
             let opened = ui.add(in_browser).on_hover_text(&url).clicked().then(|| shell_open(&url)).or(opened);
             if opened == Some(false) {
@@ -185,12 +185,12 @@ impl AdapterApp {
         }
         if self.session.is_none() {
             if self.request.is_some() {
-                return (theme::WARN, "Code wird erstellt".into(), "Der Hub wartet auf die Leitstelle.".into());
+                return (theme::WARN, "Code wird erstellt".into(), "Der Companion wartet auf die Leitstelle.".into());
             }
             return (theme::OFF, "Nicht verbunden".into(), "Fordere einen Code an und starte dann das Spiel.".into());
         }
         if let Some(bad) = rows.iter().find(|r| r.0 == theme::BAD) {
-            return (theme::BAD, bad.3.into(), "Der Hub versucht es weiter. Mehr steht im Log.".into());
+            return (theme::BAD, bad.3.into(), "Der Companion versucht es weiter. Mehr steht im Log.".into());
         }
         if !self.game_running {
             return (theme::WARN, "Jetzt das Spiel starten".into(), format!("Unten rechts, mit {name}."));
@@ -264,7 +264,7 @@ impl AdapterApp {
                     self.log_view = view;
                 }
             };
-            view(ui, LogView::Hub, "Hub".into());
+            view(ui, LogView::Hub, "Companion".into());
             view(ui, LogView::Problems, if problems > 0 { format!("Probleme ({problems})") } else { "Probleme".into() });
             view(ui, LogView::Game, "Spiel".into());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -281,7 +281,7 @@ impl AdapterApp {
         let empty = match self.log_view {
             LogView::Game => sh.game_log.is_empty().then_some("Hier steht, was die Mod aus dem Spiel meldet."),
             LogView::Problems => entries.is_empty().then_some("Keine Probleme."),
-            LogView::Hub => entries.is_empty().then_some("Hier steht, was der Hub gerade macht."),
+            LogView::Hub => entries.is_empty().then_some("Hier steht, was der Companion gerade macht."),
         };
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 7, theme::field());

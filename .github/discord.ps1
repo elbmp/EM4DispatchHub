@@ -5,12 +5,12 @@ param(
   [Parameter(Mandatory)][string]$Log,
   [int[]]$Pulls = @()
 )
-$repo = 'https://github.com/elbmp/EM4DispatchHub'
+$repo = 'https://github.com/elbmp/EM4Companion'
 $news = "https://elbmp.de/neuigkeiten#hub-$Version"
 # Emoji of the Elbstadt server; a webhook on another server shows only their names.
 $icons = @{ Neu = '<:elb_neu:1587743115140276396>'; Verbessert = '<:elb_verbessert:1587743122971033639>'; Behoben = '<:elb_behoben:1587743128352333835>' }
 
-$head = "# EM4 Dispatch Hub $Version`n-# Neue Version des Hubs"
+$head = "# EM4 Companion $Version`n-# Neue Version des Companions"
 $foot = "-# [Release auf GitHub]($repo/releases/tag/v$Version)"
 foreach ($n in $Pulls) { $foot += " $([char]0xB7) [#$n]($repo/pull/$n)" }
 $more = "-# Hier ist nicht alles, der Rest steht in den [Neuigkeiten]($news)."
@@ -37,19 +37,19 @@ if ($cut) {
 function Text($content) { @{ type = 10; content = $content } }
 function Button($label, $url) { @{ type = 2; style = 5; label = $label; url = $url } }
 $components = @(
-  @{ type = 12; items = @(@{ media = @{ url = "https://raw.githubusercontent.com/elbmp/EM4DispatchHub/v$Version/.github/discord-banner.jpg" } }) }
+  @{ type = 12; items = @(@{ media = @{ url = "https://raw.githubusercontent.com/elbmp/EM4Companion/v$Version/.github/discord-banner.jpg" } }) }
   Text $head
   $texts | ForEach-Object { Text $_ }
   @{ type = 1; components = @(
-      Button 'Hub laden' "$repo/releases/latest/download/EM4DispatchHub.exe"
+      Button 'Companion laden' "$repo/releases/latest/download/EM4DispatchHub.exe"
       Button 'Handbuch' 'https://elbmp.de/handbuch/'
       Button 'Neuigkeiten' $news
     ) }
   Text $foot
 )
 @{
-  username = 'EM4 Dispatch Hub'
-  avatar_url = 'https://raw.githubusercontent.com/elbmp/EM4DispatchHub/main/assets/logo.png'
+  username = 'EM4 Companion'
+  avatar_url = 'https://raw.githubusercontent.com/elbmp/EM4Companion/main/assets/logo.png'
   flags = 32768 # IS_COMPONENTS_V2
   allowed_mentions = @{ parse = @() }
   components = $components

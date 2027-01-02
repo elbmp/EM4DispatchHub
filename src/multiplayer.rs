@@ -81,10 +81,10 @@ fn failure(found: Found) -> Option<&'static str> {
         Found::Game => return None,
         Found::NotRunning => "Beim Host läuft EM4 nicht.",
         Found::NotWaiting => "Beim Host läuft EM4, wartet aber nicht auf Mitspieler. Das tut es erst im Warteraum.",
-        Found::Taken => "Beim Host belegt ein anderes Programm den Port 58282, vielleicht ein zweiter Hub. Schließ es und stell das Spiel neu.",
+        Found::Taken => "Beim Host belegt ein anderes Programm den Port 58282, vielleicht ein zweiter Companion. Schließ es und stell das Spiel neu.",
         Found::Reserved => "Windows hat beim Host den Port 58282 reserviert, EM4 kann dort nicht hosten. Oft hilft ein Neustart des PCs, oder jemand anderes hostet.",
-        Found::Refused => "Beim Host wartet EM4, nimmt die Verbindung vom Hub aber nicht an. Vielleicht blockt sie dort ein Virenscanner.",
-        Found::Silence => "Der Hub vom Host hat nicht geantwortet.",
+        Found::Refused => "Beim Host wartet EM4, nimmt die Verbindung vom Companion aber nicht an. Vielleicht blockt sie dort ein Virenscanner.",
+        Found::Silence => "Der Companion vom Host hat nicht geantwortet.",
     })
 }
 
@@ -101,7 +101,7 @@ fn standing(hosting: bool, connected: bool, visits: &[Arc<Visit>]) -> (Color32, 
             (true, 1) => "Ein Mitspieler ist im Spiel".into(),
             (true, n) => format!("{n} Mitspieler sind im Spiel"),
         };
-        return (theme::GOOD, title, format!("Seit {}. Lass den Hub offen.", span(first.began.elapsed())));
+        return (theme::GOOD, title, format!("Seit {}. Lass den Companion offen.", span(first.began.elapsed())));
     }
     if last.is_some_and(|v| v.found.get().is_none()) {
         return (theme::WARN, "Beitritt läuft".into(), "Warte auf EM4 beim Host.".into());
@@ -195,9 +195,9 @@ impl Page {
             if primary(ui, true, if copied { icon::CHECK } else { icon::COPY }, if copied { "Kopiert" } else { "Einladungslink kopieren" }) {
                 self.copy(ui, &link);
             }
-            hint(ui, "Geht der Link nicht, hilft der Code. Den tragen sie im Hub unter Mitspielen ein.");
+            hint(ui, "Geht der Link nicht, hilft der Code. Den tragen sie im Companion unter Mitspielen ein.");
             self.copy_field(ui, &code, 11.5);
-            hint(ui, "2. Geh in EM4 auf Multiplayer, Spiel stellen und erstelle einen privaten Server. Lass den Hub offen.");
+            hint(ui, "2. Geh in EM4 auf Multiplayer, Spiel stellen und erstelle einen privaten Server. Lass den Companion offen.");
             if !code.contains('@') {
                 hint(ui, &format!("{} antwortet gerade nicht, deshalb helfen die öffentlichen Relays von iroh aus.", tunnel::RELAY));
             }

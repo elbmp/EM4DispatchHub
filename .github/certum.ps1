@@ -10,7 +10,7 @@ param(
     Invoke-WebRequest 'https://github.com/ebourg/jsign/releases/download/7.7/jsign-7.7.jar' -OutFile $jar -UseBasicParsing
     # It gets the login, so a swapped file must not run.
     if ((Get-FileHash $jar -Algorithm SHA256).Hash -ne '61045bff112a523422fc0a8aa90b45c3606666608ad07b180809adc25dea4db1') { throw 'jsign has another checksum than expected' }
-    java -jar $jar --storetype CERTUMCLOUD --storepass env:CERTUM_LOGIN --alg SHA-256 --tsaurl http://time.certum.pl --tsmode RFC3161 --name 'EM4 Dispatch Hub' --url https://github.com/elbmp/EM4DispatchHub $file | Out-Host
+    java -jar $jar --storetype CERTUMCLOUD --storepass env:CERTUM_LOGIN --alg SHA-256 --tsaurl http://time.certum.pl --tsmode RFC3161 --name 'EM4 Companion' --url https://github.com/elbmp/EM4Companion $file | Out-Host
     if ($LASTEXITCODE) { throw "jsign failed with exit code $LASTEXITCODE" }
   }
 )
