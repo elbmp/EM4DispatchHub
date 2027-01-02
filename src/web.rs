@@ -416,10 +416,10 @@ pub fn run(url: &str, at: Option<desk::Place>) -> eframe::Result {
     let elbstadt = config_mod_id(&config).is_some_and(|id| SUBMOD_IDS.contains(&id.as_str()));
     // A profile says where its windows go. Under a name that is never saved, nothing remembered gets in the way.
     let name = if at.is_some() { "profil".into() } else { place(url) };
-    let mut options = window::options(&name, "EM4 Dispatch Hub", [1280.0, 800.0], [420.0, 320.0]);
+    let mut options = window::options(&name, "EM4 Companion", [1280.0, 800.0], [420.0, 320.0]);
     options.persist_window = at.is_none();
     let shown = eframe::run_native(
-        "EM4 Dispatch Hub",
+        "EM4 Companion",
         options,
         Box::new(|cc| {
             window::style(&cc.egui_ctx);

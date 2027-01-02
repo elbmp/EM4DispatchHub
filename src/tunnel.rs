@@ -419,7 +419,7 @@ async fn enter(
     state: Arc<Mutex<State>>,
 ) -> Result<(), String> {
     let link = timeout(PATIENCE, endpoint.connect(to, ALPN)).await;
-    let link = link.ok().and_then(Result::ok).ok_or("Der Host ist nicht erreichbar. Läuft die Sitzung in seinem Hub noch?")?;
+    let link = link.ok().and_then(Result::ok).ok_or("Der Host ist nicht erreichbar. Läuft die Sitzung in seinem Companion noch?")?;
     state.lock().unwrap().links.push(link.clone());
     // They end when this is dropped.
     let mut searches = JoinSet::new();

@@ -764,7 +764,7 @@ impl Page {
             Some(file) => {
                 let release = release_name(file, self.version.trim());
                 if release.to_lowercase().contains("wip") {
-                    check(false, format!("Name im Spiel enthält noch WIP: {release}"), "Der Hub nimmt nur ein freistehendes WIP heraus, bitte e4mod.info anpassen.".into());
+                    check(false, format!("Name im Spiel enthält noch WIP: {release}"), "Der Companion nimmt nur ein freistehendes WIP heraus, bitte e4mod.info anpassen.".into());
                 } else {
                     let detail = if *file == release { String::new() } else { format!("In deinem Ordner bleibt {file}.") };
                     check(true, format!("Name im Spiel: {release}"), detail);
@@ -1051,7 +1051,7 @@ impl Page {
             ui.add(field.desired_width(86.0)).on_hover_text("Versionsnummer");
             segments(ui, &mut self.channel, &options);
         });
-        let who = if self.public() { "Öffentlich, jeder Hub bietet die Version an." } else { "Privat, nur für Tester mit Code oder Rolle." };
+        let who = if self.public() { "Öffentlich, jeder Companion bietet die Version an." } else { "Privat, nur für Tester mit Code oder Rolle." };
         small(ui, who);
         let date = |at: &str| at.get(..10).map(|d| format!("{}.{}.", &d[8..10], &d[5..7])).unwrap_or_default();
         let last: Vec<String> =
@@ -1085,7 +1085,7 @@ impl Page {
                 if self.preview {
                     crate::notes_view(ui, images, &self.notes);
                 } else {
-                    let field = egui::TextEdit::multiline(&mut self.notes).hint_text("Was ist neu? Spieler lesen das im Hub und auf Discord.");
+                    let field = egui::TextEdit::multiline(&mut self.notes).hint_text("Was ist neu? Spieler lesen das im Companion und auf Discord.");
                     ui.add(field.frame(egui::Frame::NONE).desired_width(f32::INFINITY).min_size(vec2(0.0, height)));
                 }
             });
@@ -1177,7 +1177,7 @@ impl Page {
             ui.spacing_mut().item_spacing.y = 10.0;
             let title = format!("{} {} veröffentlichen?", self.mod_name(), self.version.trim());
             ui.label(RichText::new(title).size(17.0).family(theme::semibold()).color(theme::STRONG));
-            let who = if self.public() { "ist öffentlich, jeder Hub bietet die Version sofort an" } else { "ist privat, Tester mit Code oder Rolle bekommen sie sofort" };
+            let who = if self.public() { "ist öffentlich, jeder Companion bietet die Version sofort an" } else { "ist privat, Tester mit Code oder Rolle bekommen sie sofort" };
             ui.add(egui::Label::new(RichText::new(format!("Der Kanal {} {who}.", mods::channel_label(&self.channel))).size(13.5)).wrap());
             small(ui, &self.size());
             if self.notes.trim().is_empty() {

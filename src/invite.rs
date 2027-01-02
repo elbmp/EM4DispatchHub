@@ -36,7 +36,7 @@ fn enter(classes: &RegKey, exe: &Path) -> io::Result<()> {
         return Ok(());
     }
     let (scheme, _) = classes.create_subkey(SCHEME)?;
-    scheme.set_value("", &"URL:EM4 Dispatch Hub")?;
+    scheme.set_value("", &"URL:EM4 Companion")?;
     scheme.set_value("URL Protocol", &"")?;
     classes.create_subkey(place)?.0.set_value("", &command)
 }

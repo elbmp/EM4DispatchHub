@@ -88,7 +88,7 @@ jobs:
           openssl pkeyutl -sign -rawin -inkey "$dir/key" -in "$dir/text" -out "$dir/signature"
           openssl pkeyutl -verify -rawin -pubin -inkey assets/update-key.pem -in "$dir/text" -sigfile "$dir/signature"
           base64 -w0 "$dir/signature" > "$exe.sig"
-      # Proves which commit and run the exe comes from: gh attestation verify EM4DispatchHub.exe -R elbmp/EM4DispatchHub
+      # Proves which commit and run the exe comes from: gh attestation verify EM4DispatchHub.exe -R elbmp/EM4Companion
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: target/release/EM4DispatchHub.exe
@@ -160,7 +160,7 @@ jobs:
         run: |
           $tag = '${{ github.ref_name }}'
           $online = $env:PUBLISHED -eq 'success'
-          $text = @(if ($online) { "Hub $tag ist online, aber es gab eine Meldung." } else { "Hub $tag ist nicht veröffentlicht." })
+          $text = @(if ($online) { "Companion $tag ist online, aber es gab eine Meldung." } else { "Companion $tag ist nicht veröffentlicht." })
           if ($env:FOUND) { $text += '', "Virenscanner: ``$env:FOUND``" }
           if ($env:SCAN -eq 'failure') {
             $text += '', 'Ohne sauberes Ergebnis von Microsoft bleibt die Version ein Entwurf unter Releases. Ist es ein Fehlalarm, dort die Exe laden, bei https://www.microsoft.com/en-us/wdsi/filesubmission melden und den Entwurf erst danach von Hand veröffentlichen.'

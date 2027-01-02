@@ -7,8 +7,8 @@ function Get-Texts($post) { @($post.components | Where-Object type -eq 10 | ForE
 $post = Get-Post '1.2.0' "### Neu`r`n- A (#19)`r`n- B`r`n`r`n### Fahrzeuge`r`n- C" 21, 22
 $texts = Get-Texts $post
 Assert ($post.flags -eq 32768 -and @($post.allowed_mentions.parse).Count -eq 0) 'flag set, nobody is pinged'
-Assert ($texts[0] -match '^# EM4 Dispatch Hub 1\.2\.0\n') 'version in the title'
-Assert ($texts[1] -match '^## <:elb_neu:\d+> Neu\n- A \(\[#19\]\(https://github\.com/elbmp/EM4DispatchHub/pull/19\)\)\n- B$') 'pull request in a point becomes a link'
+Assert ($texts[0] -match '^# EM4 Companion 1\.2\.0\n') 'version in the title'
+Assert ($texts[1] -match '^## <:elb_neu:\d+> Neu\n- A \(\[#19\]\(https://github\.com/elbmp/EM4Companion/pull/19\)\)\n- B$') 'pull request in a point becomes a link'
 Assert ($texts[2] -ceq "## Fahrzeuge`n- C") 'unknown section without icon'
 Assert ($texts[3] -match '\[#21\]\(.*/pull/21\).*\[#22\]\(.*/pull/22\)$') 'pull requests of the release in the footer'
 Assert (@(($post.components | Where-Object type -eq 1).components).Count -eq 3) 'three buttons'

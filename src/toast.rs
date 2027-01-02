@@ -55,7 +55,7 @@ fn register() -> std::io::Result<()> {
         std::fs::write(&icon, LOGO)?;
     }
     let (key, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).create_subkey(format!(r"Software\Classes\AppUserModelId\{APP}"))?;
-    key.set_value("DisplayName", &"EM4 Dispatch Hub")?;
+    key.set_value("DisplayName", &"EM4 Companion")?;
     key.set_value("IconUri", &icon.as_os_str())
 }
 
