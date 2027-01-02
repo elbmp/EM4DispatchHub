@@ -69,16 +69,13 @@ fn download(exe: &Path, shared: &Mutex<Shared>) -> Result<Option<Ready>, String>
     if !newer(tag, env!("CARGO_PKG_VERSION")) || crate::read_setting(REG_FAILED, "") == version {
         return Ok(None);
     }
-    let asset = |end: &str| {
-        let list = release["assets"].as_array()?;
-        list.iter().find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(end)))
-    };
+    let asset = |name: &str| release["assets"].as_array()?.iter().find(|a| a["name"] == name);
     let get = |asset: &Value| {
         let url = asset["browser_download_url"].as_str().ok_or("Datei ohne Download-Link")?;
         http.get(url).header("User-Agent", "EM4DispatchHub").call().map(|res| res.into_body()).map_err(|e| format!("{url}: {e}"))
     };
-    let program = asset(".exe").ok_or(format!("Release {tag} hat keine Exe"))?;
-    let signature = asset(".exe.sig").ok_or(format!("Release {tag} hat keine Signatur"))?;
+    let program = asset(EXE_NAME).ok_or(format!("Release {tag} hat keine Exe"))?;
+    let signature = asset(&format!("{EXE_NAME}.sig")).ok_or(format!("Release {tag} hat keine Signatur"))?;
     shared.lock().unwrap().push(Level::Info, format!("Version {version} gefunden, wird geladen"));
 
     let file = exe.with_extension("new");
