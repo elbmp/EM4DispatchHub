@@ -34,18 +34,26 @@ const STEAM_APP: &str = "757210";
 
 /// Starts `folder`, a mod, without administrator rights if the game folder allows it, else Windows asks for them.
 /// Steam counts only the time of a game it started: the 4 GB patch takes Steam's own part out of the exe.
-pub fn start(exe: &Path, folder: &str, dir: &Path) -> io::Result<()> {
+/// True if Steam starts it, which takes a while.
+pub fn start(exe: &Path, folder: &str, dir: &Path) -> io::Result<bool> {
     // The folder is quoted only where needed, the game parses its command line itself.
     let args = if folder.contains(' ') { format!("-mod \"{folder}\"") } else { format!("-mod {folder}") };
     // Steam can't set the XP mode's administrator rights aside, started there Windows would ask each time.
     let asks = matches!(compat(exe), Compat::Asks | Compat::AsksAllUsers);
     // Steam itself adds the "-game".
-    if let Some(steam) = running_steam().filter(|_| !asks && steam_starts(exe))
-        && Command::new(steam).raw_arg(format!("-applaunch {STEAM_APP} {args}")).spawn().is_ok()
-    {
-        return Ok(());
-    }
-    start_directly(exe, &format!("-game {args}"), dir)
+    let steam = running_steam().filter(|_| !asks && steam_starts(exe));
+    let direct = format!("-game {args}");
+    let Some(steam) = steam else { return start_directly(exe, &direct, dir).map(|()| false) };
+    let (exe, dir) = (exe.to_path_buf(), dir.to_path_buf());
+    // In a thread: on some computers another program holds up every start of a steam.exe for 15 seconds.
+    std::thread::spawn(move || {
+        if Command::new(steam).raw_arg(format!("-applaunch {STEAM_APP} {args}")).spawn().is_err()
+            && let Err(e) = start_directly(&exe, &direct, &dir)
+        {
+            crate::adapter::log_error(&format!("{} lässt sich nicht starten: {e}", exe.display()));
+        }
+    });
+    Ok(true)
 }
 
 /// Where Steam's exe is, if it runs and somebody is signed in.

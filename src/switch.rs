@@ -213,6 +213,8 @@ impl AdapterApp {
             Some("Erst den Spielordner auf der Seite Spiel wählen")
         } else if self.game_running {
             Some("Das Spiel läuft schon")
+        } else if self.steam_starting.is_some() {
+            Some("Steam startet das Spiel gerade")
         } else if self.job.is_some() {
             Some("Die Mod wird gerade installiert")
         } else {
@@ -227,7 +229,13 @@ impl AdapterApp {
         let lock = self.start_lock().or_else(|| name.is_none().then_some("Erst eine Mod wählen"));
         let button = egui::Button::new("").fill(palette.accent()).stroke(Stroke::NONE).corner_radius(8).min_size(vec2(200.0, BAR_BUTTON));
         let response = ui.add_enabled(lock.is_none(), button).on_disabled_hover_text(lock.unwrap_or_default());
-        let detail = if self.game_running { "läuft gerade".to_string() } else { name.map_or("keine Mod gewählt".into(), |n| format!("mit {n}")) };
+        let detail = if self.game_running {
+            "läuft gerade".to_string()
+        } else if self.steam_starting.is_some() {
+            "Steam startet es".to_string()
+        } else {
+            name.map_or("keine Mod gewählt".into(), |n| format!("mit {n}"))
+        };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, lock.is_none(), format!("Spiel starten {detail}")));
         let color = if lock.is_none() { palette.on_accent() } else { palette.on_accent().gamma_multiply(0.55) };
         let rect = response.rect;

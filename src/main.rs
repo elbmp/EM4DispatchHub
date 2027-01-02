@@ -75,6 +75,7 @@ const EM4P: &str = "https://github.com/annabelsandford/em4_mem_patch";
 const DISCORD: &str = "https://discord.gg/elbmp";
 // From steamapps\appmanifest_757210.acf and the game's steam_appid.txt.
 const STEAM_VALIDATE: &str = "steam://validate/757210";
+const STEAM_PATIENCE: Duration = Duration::from_secs(45);
 /// Where the hub keeps logfile.txt of the last crash: the next game start overwrites the original.
 const CRASH_LOG: &str = "absturz-logfile.txt";
 const RECHECK: Duration = Duration::from_secs(15 * 60);
@@ -219,6 +220,8 @@ struct AdapterApp {
     // be finishing a write to the sync file.
     sync: Arc<Mutex<bool>>,
     game_running: bool,
+    /// Since when Steam has been starting the game.
+    steam_starting: Option<Instant>,
     /// What the game takes in a beta, for the crash log.
     memory: Arc<Mutex<memory::Track>>,
     game_checked: Option<Instant>,
@@ -341,6 +344,7 @@ impl AdapterApp {
             shared: Arc::new(Mutex::new(Shared::default())),
             sync: Arc::new(Mutex::new(false)),
             game_running: false,
+            steam_starting: None,
             memory: memory::watch(|| read_setting(REG_GAME_DIR, DEFAULT_GAME_DIR)),
             game_checked: None,
             log_view: LogView::Hub,
@@ -712,7 +716,7 @@ impl AdapterApp {
     }
 
     /// Starts `folder`, or without one the mod the dispatch config belongs to.
-    fn run_game(&self, folder: Option<&str>) {
+    fn run_game(&mut self, folder: Option<&str>) {
         let Some(exe) = setup::game_exe(Path::new(&self.game_dir)) else { return };
         let folder = match (folder, &self.config) {
             (Some(folder), _) => folder.to_string(),
@@ -721,8 +725,9 @@ impl AdapterApp {
             }
             (None, None) => return,
         };
-        if let Err(e) = game::start(&exe, &folder, Path::new(&self.game_dir)) {
-            self.fail(format!("{} lässt sich nicht starten: {e}", exe.display()));
+        match game::start(&exe, &folder, Path::new(&self.game_dir)) {
+            Ok(by_steam) => self.steam_starting = by_steam.then(Instant::now),
+            Err(e) => self.fail(format!("{} lässt sich nicht starten: {e}", exe.display())),
         }
     }
 
@@ -1598,6 +1603,10 @@ impl eframe::App for AdapterApp {
         if self.game_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             let was_running = self.game_running;
             self.game_running = adapter::game_running();
+            // Steam may also refuse, then the button has to come back.
+            if self.game_running || self.steam_starting.is_some_and(|since| since.elapsed() > STEAM_PATIENCE) {
+                self.steam_starting = None;
+            }
             let windowed = self.game_cfg.as_ref().is_ok_and(|cfg| !cfg.settings().fullscreen);
             game::FRAMELESS.store(self.frameless && windowed, Ordering::Relaxed);
             self.game_checked = Some(Instant::now());
