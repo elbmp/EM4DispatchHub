@@ -29,8 +29,48 @@ const ELEVATION_REQUIRED: i32 = 740;
 /// The smallest screen EM4 has is 1024 wide, its message boxes stay as they are.
 const GAME_WIDTH: i32 = 1000;
 
-/// Without administrator rights if the game folder allows it, else Windows asks for them.
-pub fn start(exe: &Path, args: &str, dir: &Path) -> io::Result<()> {
+/// EMERGENCY 4 Deluxe.
+const STEAM_APP: &str = "757210";
+
+/// Starts `folder`, a mod, without administrator rights if the game folder allows it, else Windows asks for them.
+/// Steam counts only the time of a game it started: the 4 GB patch takes Steam's own part out of the exe.
+/// True if Steam starts it, which takes a while.
+pub fn start(exe: &Path, folder: &str, dir: &Path) -> io::Result<bool> {
+    // The folder is quoted only where needed, the game parses its command line itself.
+    let args = if folder.contains(' ') { format!("-mod \"{folder}\"") } else { format!("-mod {folder}") };
+    // Steam can't set the XP mode's administrator rights aside, started there Windows would ask each time.
+    let asks = matches!(compat(exe), Compat::Asks | Compat::AsksAllUsers);
+    // Steam itself adds the "-game".
+    let steam = running_steam().filter(|_| !asks && steam_starts(exe));
+    let direct = format!("-game {args}");
+    let Some(steam) = steam else { return start_directly(exe, &direct, dir).map(|()| false) };
+    let (exe, dir) = (exe.to_path_buf(), dir.to_path_buf());
+    // In a thread: on some computers another program holds up every start of a steam.exe for 15 seconds.
+    std::thread::spawn(move || {
+        if Command::new(steam).raw_arg(format!("-applaunch {STEAM_APP} {args}")).spawn().is_err()
+            && let Err(e) = start_directly(&exe, &direct, &dir)
+        {
+            crate::adapter::log_error(&format!("{} lässt sich nicht starten: {e}", exe.display()));
+        }
+    });
+    Ok(true)
+}
+
+/// Where Steam's exe is, if it runs and somebody is signed in.
+fn running_steam() -> Option<PathBuf> {
+    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Valve\Steam").ok()?;
+    let user: u32 = key.open_subkey("ActiveProcess").and_then(|k| k.get_value("ActiveUser")).ok()?;
+    let exe: String = key.get_value("SteamExe").ok()?;
+    (user != 0).then(|| PathBuf::from(exe))
+}
+
+/// Whether Steam's installation is the one in this folder. Players also keep copies and the retail version.
+fn steam_starts(exe: &Path) -> bool {
+    let library = exe.ancestors().nth(3).filter(|dir| dir.join(format!("appmanifest_{STEAM_APP}.acf")).is_file());
+    library.is_some() && exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case("Em4.exe"))
+}
+
+fn start_directly(exe: &Path, args: &str, dir: &Path) -> io::Result<()> {
     let run = |layer: Option<&str>| {
         let mut command = Command::new(exe);
         command.raw_arg(args).current_dir(dir);
@@ -196,6 +236,19 @@ mod tests {
         assert_eq!(compat_of(Some("RUNASADMIN"), None), Compat::Asks);
         assert_eq!(compat_of(Some(&ours), None), Compat::WithoutAdmin, "WINXPSP3VERSIONLIE doesn't ask");
         assert_eq!(compat_of(Some(&ours), Some("~ WINXPSP3")), Compat::AsksAllUsers);
+    }
+
+    #[test]
+    fn steam_starts_only_its_own_installation() {
+        let dir = std::env::temp_dir().join(format!("em4dispatchhub-steam-{}", std::process::id()));
+        let game = dir.join(r"steamapps\common\EMERGENCY 4 Deluxe");
+        std::fs::create_dir_all(&game).unwrap();
+        assert!(!steam_starts(&game.join("Em4.exe")), "a copy in a folder Steam doesn't know");
+        std::fs::write(dir.join(r"steamapps\appmanifest_757210.acf"), "").unwrap();
+        assert!(steam_starts(&game.join("em4.exe")));
+        assert!(!steam_starts(&game.join("Em4_BigMap.exe")), "Steam would start Em4.exe");
+        assert!(!steam_starts(Path::new(r"C:\Em4.exe")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -28,11 +28,11 @@ Beim ersten Start sucht der Adapter den Spielordner selbst: zuerst in den Ordner
 Links stehen die Seiten: Leitstelle, Mehrspieler, eine Seite je Submod, Zugänge, Neuigkeiten und Spiel.
 
 - **Leitstelle:** optional eine PIN eintragen und "Code anfordern" drücken, ab dann läuft die Verbindung. "Leitstelle öffnen" geht auch ohne eigenen Code, dann fragt sie nach dem vom Host. Sie erscheint in einem eigenen Fenster des Companions, das sich Größe und Platz merkt; weitere Ansichten und der Alarmmonitor bekommen je ein eigenes. "Im Browser" gibt es weiterhin, ohne WebView2 öffnet sich immer der Browser. Ein Klick auf den Code kopiert ihn, der Link lässt sich ebenfalls kopieren. Darunter steht der Weg der Daten vom Server über Spiel und Mod bis zu den Befehlen, samt dem nächsten Schritt. Das Log zeigt die Meldungen des Companions, nur die Probleme oder die rohen Zeilen aus der `logfile.txt` des Spiels.
-- **Mehrspieler:** zusammen spielen ohne Portfreigabe. Der Host verschickt einen Einladungslink oder Code, die anderen verbinden sich damit im Companion und finden das Spiel in EM4 unter LAN, sonst per Direkt-IP mit `127.0.0.1`. Die Daten gehen verschlüsselt von Companion zu Companion ([iroh](https://www.iroh.computer)), wenn es direkt nicht geht über das Relay `relay.elbmp.de`. Alle brauchen dafür den Companion, und er muss offen bleiben.
+- **Mehrspieler:** zusammen spielen ohne Portfreigabe. Der Host verschickt einen Einladungslink oder Code, die anderen verbinden sich damit im Companion und finden das Spiel in EM4 unter LAN, sonst per Direkt-IP mit `127.0.0.1`. Die Daten gehen verschlüsselt von Companion zu Companion ([iroh](https://www.iroh.computer)), wenn es direkt nicht geht über das Relay `relay.elbmp.de`. Alle brauchen dafür den Companion, und er muss offen bleiben. Beide Seiten sagen sich, welche Mod in welcher Version gewählt ist, und der Companion warnt, wenn das nicht zusammenpasst.
 - **Submod:** Beschreibung, installieren, aktualisieren, reparieren, spielen, Kanal wählen und die Änderungen aller Versionen.
 - **Zugänge:** private Kanäle per Code oder Discord freischalten.
 - **Neuigkeiten:** was sich in den Submods und im Companion geändert hat, nach Monaten und filterbar.
-- **Spiel:** Spielordner, Config, Grafik und Ton, Steam-Prüfung, Logs.
+- **Spiel:** Spielordner, Config, Grafik und Ton, Steam-Prüfung, Logs, Problembericht und Discord-Status.
 
 Unten neben "Spiel starten" steht, welche Mod gerade gilt. Ein Klick wechselt zu der anderen, hinter dem Pfeil stehen alle Mods mit einer Leitstellen-Config. Der Wechsel stellt Leitstelle und Spielstart zusammen um. Läuft eine Sitzung, fragt der Companion vorher nach und holt danach einen neuen Code. "Spiel starten" startet `Em4.exe` (bei der Deluxe-Version `Em4Deluxe.exe`) mit dieser Mod.
 
@@ -45,6 +45,10 @@ Fehler stehen im Log des Fensters und in `error.log` neben der Exe.
 Solange eine Sitzung läuft, schickt der Adapter das Log des Fensters alle fünf Sekunden an den Server (`adapter_log`), dazu jedes Mal, ob das Spiel läuft, ob die Mod in einer Runde ist und seine Version. Daraus zeigt die Leitstelle in der Kopfzeile, ob Befehle gerade im Spiel ankommen können. Der Betreiber kann es dort 24 Stunden lang in der Betreiberansicht nachlesen, nach einem Absturz des Spiels 14 Tage. Vorher ersetzt der Adapter das Benutzerprofil in Pfaden (etwa `C:\Users\Name`) durch `~` und IP-Adressen durch `<IP>`. PIN, Spielernamen und die Zeilen aus der `logfile.txt` gehen dabei nicht mit, abgelehnte Spieldaten stehen nur im `error.log`. Ist der Server nicht erreichbar, hält der Adapter bis zu 500 Einträge zurück und versucht es später noch einmal.
 
 Stürzt das Spiel ab, legt der Adapter dessen Log als `absturz-logfile.txt` neben die Exe. Läuft gerade eine Sitzung, schickt er außerdem die letzten 2 MB davon an den Server (`crash_log`), wo der Betreiber sie 14 Tage lang herunterladen kann. Benutzerprofile und IP-Adressen ersetzt er vorher wie oben, die Zeilen mit den Spielernamen lässt er weg.
+
+"Problem melden" schreibt `Problembericht.txt` in den Einstellungsordner und öffnet ihn. Darin stehen Versionen, Grafikeinstellungen und das Ende der Logs. Benutzerprofile, IP-Adressen, der eigene Spielername, der Windows-Name und Codes sind ersetzt. Der Companion verschickt die Datei nicht.
+
+Der Discord-Status ist aus, bis man ihn einschaltet. Er geht nur an das Discord auf demselben Rechner: Mod, Version, Beginn und beim Host die Zahl der Spieler. Der Knopf "Mitspielen" hat einen eigenen Schalter, denn mit ihm steht der Einladungslink im Profil.
 
 Wer bisher den C#-Adapter benutzt hat, muss nichts neu einstellen: Spielordner und Config übernimmt der Companion beim ersten Start aus dessen Registry-Schlüssel (`HKCU\Software\EMLst`). Danach stehen die Einstellungen in `%LOCALAPPDATA%\EM4 Dispatch Hub\Einstellungen.json`. Die Config merkt er sich getrennt, damit `EmLst.exe` aus AUBMP bei seiner eigenen bleibt.
 

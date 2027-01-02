@@ -280,7 +280,7 @@ impl AdapterApp {
     fn submod_lock(&self, channel: &Channel) -> Option<String> {
         if self.session.is_some() {
             Some("Erst die Leitstelle trennen.".into())
-        } else if self.game_running {
+        } else if self.game_running || self.steam_starting.is_some() {
             Some("Erst das Spiel beenden.".into())
         } else if !matches!(self.game_dir_state, Pick::Ok) {
             Some("Erst den Spielordner auf der Seite Spiel wählen.".into())

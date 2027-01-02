@@ -15,7 +15,9 @@ mod mods;
 mod invite;
 mod multiplayer;
 mod notes;
+mod presence;
 mod publish;
+mod report;
 mod season;
 mod settings;
 mod setup;
@@ -59,6 +61,8 @@ const REG_MOD_CHANNEL: &str = "ModChannel";
 const REG_NEWS_SEEN: &str = "NewsSeen";
 const REG_PROFILES: &str = "WindowProfiles";
 const REG_DISCORD_JOIN: &str = "DiscordJoin";
+const REG_PRESENCE: &str = "DiscordStatus";
+const REG_PRESENCE_JOIN: &str = "DiscordStatusInvite";
 const REG_LAYOUT: &str = "ElbstadtGui";
 const REG_NARROW: &str = "NarrowRail";
 const DEFAULT_GAME_DIR: &str = r"C:\Program Files\sixteentons entertainment\Emergency4";
@@ -71,6 +75,7 @@ const EM4P: &str = "https://github.com/annabelsandford/em4_mem_patch";
 const DISCORD: &str = "https://discord.gg/elbmp";
 // From steamapps\appmanifest_757210.acf and the game's steam_appid.txt.
 const STEAM_VALIDATE: &str = "steam://validate/757210";
+const STEAM_PATIENCE: Duration = Duration::from_secs(45);
 /// Where the hub keeps logfile.txt of the last crash: the next game start overwrites the original.
 const CRASH_LOG: &str = "absturz-logfile.txt";
 const RECHECK: Duration = Duration::from_secs(15 * 60);
@@ -215,6 +220,8 @@ struct AdapterApp {
     // be finishing a write to the sync file.
     sync: Arc<Mutex<bool>>,
     game_running: bool,
+    /// Since when Steam has been starting the game.
+    steam_starting: Option<Instant>,
     /// What the game takes in a beta, for the crash log.
     memory: Arc<Mutex<memory::Track>>,
     game_checked: Option<Instant>,
@@ -237,6 +244,12 @@ struct AdapterApp {
     // The hub always opens on the dispatch tab: running a round is what it's for.
     tab: Tab,
     multiplayer: multiplayer::Page,
+    /// What Discord shows, and whether the player wants that.
+    presence: presence::Wanted,
+    presence_on: bool,
+    presence_join: bool,
+    /// When the game started, or the round that waits for it. Unix seconds.
+    playing_since: Option<i64>,
     publish: publish::Page,
     /// The page was on screen in the frame before.
     publish_shown: bool,
@@ -331,6 +344,7 @@ impl AdapterApp {
             shared: Arc::new(Mutex::new(Shared::default())),
             sync: Arc::new(Mutex::new(false)),
             game_running: false,
+            steam_starting: None,
             memory: memory::watch(|| read_setting(REG_GAME_DIR, DEFAULT_GAME_DIR)),
             game_checked: None,
             log_view: LogView::Hub,
@@ -347,6 +361,10 @@ impl AdapterApp {
             checked: (Instant::now(), String::new()),
             tab: if publish { Tab::Publish } else { Tab::Dispatch },
             multiplayer: multiplayer::Page::new(),
+            presence: presence::start(),
+            presence_on: read_setting(REG_PRESENCE, "0") == "1",
+            presence_join: read_setting(REG_PRESENCE_JOIN, "0") == "1",
+            playing_since: None,
             publish: publish::Page::new(publish),
             publish_shown: false,
             game_cfg: Err(String::new()),
@@ -698,7 +716,7 @@ impl AdapterApp {
     }
 
     /// Starts `folder`, or without one the mod the dispatch config belongs to.
-    fn run_game(&self, folder: Option<&str>) {
+    fn run_game(&mut self, folder: Option<&str>) {
         let Some(exe) = setup::game_exe(Path::new(&self.game_dir)) else { return };
         let folder = match (folder, &self.config) {
             (Some(folder), _) => folder.to_string(),
@@ -707,10 +725,9 @@ impl AdapterApp {
             }
             (None, None) => return,
         };
-        // The folder is quoted only where needed, the game parses its command line itself.
-        let folder = if folder.contains(' ') { format!("\"{folder}\"") } else { folder };
-        if let Err(e) = game::start(&exe, &format!("-game -mod {folder}"), Path::new(&self.game_dir)) {
-            self.fail(format!("{} lässt sich nicht starten: {e}", exe.display()));
+        match game::start(&exe, &folder, Path::new(&self.game_dir)) {
+            Ok(by_steam) => self.steam_starting = by_steam.then(Instant::now),
+            Err(e) => self.fail(format!("{} lässt sich nicht starten: {e}", exe.display())),
         }
     }
 
@@ -1050,6 +1067,27 @@ impl AdapterApp {
                 ui.label(RichText::new(at.to_string()).size(11.5).color(theme::hint()));
             }
         });
+        if ui.button(with_icon(icon::BUG, "Problem melden")).clicked() {
+            self.report();
+        }
+        let hint = "Sammelt Logs, Versionen und Grafikeinstellungen in einer Datei, ohne Namen, IP-Adressen und Codes. Verschickt wird nichts: Der Ordner geht auf, und du ziehst die Datei selbst in Discord.";
+        ui.add(egui::Label::new(RichText::new(hint).size(12.5).color(theme::dim())).wrap());
+    }
+
+    fn discord_status(&mut self, ui: &mut Ui) {
+        let hand = egui::CursorIcon::PointingHand;
+        let flag = |on: bool| if on { "1" } else { "0" };
+        if ui.checkbox(&mut self.presence_on, "Discord zeigt, welche Mod ich spiele").on_hover_cursor(hand).changed() {
+            write_setting(REG_PRESENCE, flag(self.presence_on));
+        }
+        let join = ui.add_enabled(self.presence_on, egui::Checkbox::new(&mut self.presence_join, "Mit Knopf „Mitspielen“, wenn ich hoste"));
+        if join.on_hover_cursor(hand).on_disabled_hover_text("Erst den Status einschalten.").changed() {
+            write_setting(REG_PRESENCE_JOIN, flag(self.presence_join));
+        }
+        if self.presence_on && self.presence_join {
+            let text = with_icon(icon::WARN, "Jeder, der dein Discord-Profil sieht, kommt damit in dein Spiel.");
+            ui.add(egui::Label::new(RichText::new(text).color(theme::WARN_TEXT)).wrap());
+        }
     }
 
     fn steam_check(&self, ui: &mut Ui) {
@@ -1062,6 +1100,71 @@ impl AdapterApp {
         if validate.clicked() && !shell_open(STEAM_VALIDATE) {
             self.fail("Steam lässt sich nicht öffnen".into());
         }
+    }
+
+    fn tell_discord(&mut self) {
+        let round = self.multiplayer.round();
+        if !self.game_running && round.is_none() {
+            self.playing_since = None;
+        }
+        let game = self.played().filter(|_| self.presence_on && (self.game_running || round.is_some()));
+        let presence = game.map(|game| {
+            let icon = self.submods.iter().find(|s| s.id == game.id).map(|s| s.about.icon.clone()).filter(|url| url.starts_with("https://") && url.len() <= 256);
+            let guest = round.as_ref().is_some_and(|r| !r.0);
+            let (hosting, others, link) = round.unwrap_or_default();
+            presence::Presence {
+                game: game.version.map_or(game.name.clone(), |v| format!("{} {v}", game.name)),
+                icon,
+                since: *self.playing_since.get_or_insert_with(|| chrono::Utc::now().timestamp()),
+                players: hosting.then_some(others + 1),
+                guest,
+                invite: link.filter(|_| hosting && self.presence_join),
+            }
+        });
+        *self.presence.lock().unwrap() = presence;
+    }
+
+    /// Everything one asks for first, in one file to drop into Discord.
+    fn report(&self) {
+        let yes = |on: bool| if on { "ja" } else { "nein" }.to_string();
+        let version = |m: &tunnel::Mod| format!("{} {}", m.name, m.version.as_deref().unwrap_or("(Version unbekannt)"));
+        let mut facts = vec![
+            ("Zeit", chrono::Local::now().format("%d.%m.%Y %H:%M").to_string()),
+            ("Companion", env!("CARGO_PKG_VERSION").into()),
+            ("Windows", report::windows()),
+            ("Gewählte Mod", self.played().as_ref().map_or("keine".into(), version)),
+            ("Spielordner", self.game_dir.clone()),
+            ("Spiel läuft", yes(self.game_running)),
+            ("4-GB-Patch", self.exe_info.map_or("Spiel-Exe nicht gefunden".into(), |i| yes(i.large_address))),
+            ("Elbstadt-GUI", if self.layout_old { "veraltet".into() } else { yes(self.layout) }),
+            ("Leitstelle verbunden", yes(self.session.is_some())),
+            ("Mehrspieler", self.multiplayer.round().map_or("nein".into(), |(hosting, others, _)| format!("{}, {others} im Spiel", if hosting { "hostet" } else { "spielt mit" }))),
+        ];
+        // Not the file itself, the player's name stands in it.
+        if let Ok(cfg) = &self.game_cfg {
+            let s = cfg.settings();
+            let details = gamecfg::DETAILS.iter().zip(s.details).map(|((_, name, max), level)| format!("{name} {}", gamecfg::level_name(level, *max)));
+            facts.push(("Anzeige", format!("{}x{}, Vollbild {}, Schatten {}, {}", s.xres, s.yres, yes(s.fullscreen), yes(s.shadows), details.collect::<Vec<_>>().join(", "))));
+        }
+        let window: String = self.shared.lock().unwrap().log.iter().map(|e| format!("{} {}\n", e.time, e.text)).collect();
+        let game = adapter::last_game_log(Path::new(&self.game_dir)).map(|f| report::tail(&f)).unwrap_or_default();
+        let crash = report::tail(&adapter::beside_exe(CRASH_LOG));
+        let mut secrets = vec![self.token.clone(), self.pin.clone(), std::env::var("USERNAME").unwrap_or_default()];
+        secrets.extend(self.codes.iter().cloned().chain(self.login_name.clone()));
+        // A code the hub got on its own stands in its log, see `poll_request`.
+        secrets.extend(window.split("neuer Code: ").skip(1).filter_map(|t| t.split(['.', '\n']).next()).map(String::from));
+        secrets.extend(self.game_cfg.as_ref().ok().and_then(|cfg| cfg.get("e4_playername")).map(String::from));
+        let logs = vec![
+            ("Log des Companions", window.into_bytes()),
+            ("error.log", report::tail(&adapter::beside_exe("error.log"))),
+            ("Log des letzten Spiels", game),
+            ("Log vom letzten Absturz", crash),
+        ];
+        let (report, shared) = (report::Report { facts, logs, secrets }, self.shared.clone());
+        std::thread::spawn(move || match report.save() {
+            Ok(file) => _ = shell_run("explorer.exe", &format!("/select,\"{}\"", file.display()), ""),
+            Err(e) => adapter::fail(&shared, e),
+        });
     }
 
     /// EM4 writes no crash report of its own, only the end of logfile.txt knows.
@@ -1500,6 +1603,10 @@ impl eframe::App for AdapterApp {
         if self.game_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             let was_running = self.game_running;
             self.game_running = adapter::game_running();
+            // Steam may also refuse, then the button has to come back.
+            if self.game_running || self.steam_starting.is_some_and(|since| since.elapsed() > STEAM_PATIENCE) {
+                self.steam_starting = None;
+            }
             let windowed = self.game_cfg.as_ref().is_ok_and(|cfg| !cfg.settings().fullscreen);
             game::FRAMELESS.store(self.frameless && windowed, Ordering::Relaxed);
             self.game_checked = Some(Instant::now());
@@ -1517,6 +1624,8 @@ impl eframe::App for AdapterApp {
                 self.gui = Some(setup::gui_state(Path::new(&self.game_dir)));
             }
             self.check_layout();
+            self.multiplayer.set_mod(self.played());
+            self.tell_discord();
             // Or the player's own change in Windows.
             self.compat = setup::game_exe(Path::new(&self.game_dir)).map(|exe| game::compat(&exe));
         }
@@ -1625,7 +1734,15 @@ impl eframe::App for AdapterApp {
                         panel(ui, |ui| self.log(ui));
                     });
                 }
-                Tab::Multiplayer => self.multiplayer.show(ui, left, right),
+                Tab::Multiplayer => {
+                    self.multiplayer.show(ui, left, right);
+                    if std::mem::take(&mut self.multiplayer.update_mod)
+                        && let Some(folder) = self.active().map(|c| c.folder.clone())
+                        && let Some(submod) = self.submods.iter().find(|s| s.channels.iter().any(|c| c.folder.eq_ignore_ascii_case(&folder)))
+                    {
+                        self.tab = Tab::Submod(submod.id.clone());
+                    }
+                }
                 Tab::Submod(_) => {
                     ui.scope_builder(in_rect(left), |ui| self.no_submods(ui));
                 }
@@ -1646,18 +1763,19 @@ impl eframe::App for AdapterApp {
                                 }
                             }
                             card(ui, "Spieldateien", |ui| self.steam_check(ui));
+                        });
+                    });
+                    ui.scope_builder(in_rect(right), |ui| {
+                        egui::ScrollArea::vertical().id_salt("game_right").show(ui, |ui| {
+                            card(ui, "Grafik und Ton (em4.cfg)", |ui| self.game_settings(ui));
                             card(ui, "Logs", |ui| self.logs(ui));
                             card(ui, "Companion", |ui| {
                                 let hint = "Neben dem laufenden Spiel und auf langsamen Rechnern steht die Bewegung still.";
                                 if ui.checkbox(&mut self.seasonal, "Schnee, Feuerwerk und Ähnliches zur Jahreszeit").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).changed() {
                                     write_setting(REG_SEASON, if self.seasonal { "1" } else { "0" });
                                 }
+                                self.discord_status(ui);
                             });
-                        });
-                    });
-                    ui.scope_builder(in_rect(right), |ui| {
-                        egui::ScrollArea::vertical().id_salt("game_right").show(ui, |ui| {
-                            card(ui, "Grafik und Ton (em4.cfg)", |ui| self.game_settings(ui));
                         });
                     });
                 }

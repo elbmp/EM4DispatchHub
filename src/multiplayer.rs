@@ -1,16 +1,20 @@
 //! The page for playing together without an open port.
 
 use super::*;
-use crate::tunnel::{self, Found, Peer, Tunnel, Visit};
+use crate::tunnel::{self, Found, Mod, OwnMod, Peer, Tunnel, Visit};
 
 const ADDRESS: &str = "127.0.0.1";
 
 pub struct Page {
     tunnel: Option<Tunnel>,
+    /// The mod chosen below, for the others to compare.
+    own: OwnMod,
     code: String,
     /// The code came from a link.
     invited: bool,
     error: Option<String>,
+    /// The player wants to update the mod; the app opens its page.
+    pub update_mod: bool,
     /// What was copied last.
     copied: Option<(String, Instant)>,
 }
@@ -117,7 +121,39 @@ fn standing(hosting: bool, connected: bool, visits: &[Arc<Visit>]) -> (Color32, 
     }
 }
 
-fn status(ui: &mut Ui, tunnel: &Tunnel, peers: &[Peer]) {
+#[derive(Debug, PartialEq)]
+enum Fit {
+    Fine,
+    /// It can't work like this, and here an update helps.
+    UpdateHere,
+    Wrong,
+}
+
+/// What the mods of both sides mean for the round. EM4 itself gives no reason when they differ.
+fn fit(hosting: bool, own: &Mod, theirs: &Mod) -> (Fit, String) {
+    let ours = |m: &Mod| SUBMOD_IDS.contains(&m.id.as_str());
+    let who = if hosting { "Dein Mitspieler" } else { "Der Host" };
+    if own.id != theirs.id && !(ours(own) && ours(theirs)) {
+        let fix = if hosting { "Einer von euch muss die Mod wechseln." } else { "Stell unten auf dieselbe Mod um." };
+        return (Fit::Wrong, format!("{who} hat {} gewählt, du {}. {fix}", theirs.name, own.name));
+    }
+    let (Some(mine), Some(other)) = (&own.version, &theirs.version) else {
+        return (Fit::Fine, format!("Ihr habt beide {}. Ob die Version gleich ist, lässt sich nicht prüfen.", own.name));
+    };
+    if mine == other {
+        return (Fit::Fine, format!("Ihr habt beide {} {mine}.", own.name));
+    }
+    let (fit, fix) = match (update::newer(other, mine), hosting) {
+        (true, _) => (Fit::UpdateHere, "Bring deine auf denselben Stand."),
+        (false, true) => (Fit::Wrong, "Dort fehlt das Update."),
+        (false, false) => (Fit::Wrong, "Beim Host fehlt das Update."),
+    };
+    (fit, format!("{who} hat {} {other}, du hast {mine}. {fix}", own.name))
+}
+
+/// True when the player wants to update the mod.
+fn status(ui: &mut Ui, tunnel: &Tunnel, peers: &[Peer], own: Option<&Mod>) -> bool {
+    let mut update = false;
     let (color, title, detail) = standing(tunnel.hosting, !peers.is_empty(), &tunnel.visits());
     egui::Frame::new().fill(theme::field()).stroke(Stroke::new(1.0, theme::border())).corner_radius(7).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -129,13 +165,33 @@ fn status(ui: &mut Ui, tunnel: &Tunnel, peers: &[Peer]) {
         hint(ui, &detail);
         for (i, peer) in peers.iter().enumerate() {
             way(ui, &if peers.len() > 1 { format!("{}: ", i + 1) } else { String::new() }, peer);
+            let Some((own, theirs)) = own.zip(peer.plays.as_ref()) else { continue };
+            let (fit, text) = fit(tunnel.hosting, own, theirs);
+            if fit == Fit::Fine {
+                hint(ui, &text);
+                continue;
+            }
+            warning(ui, &text);
+            update |= fit == Fit::UpdateHere && ui.push_id(i, |ui| ui.button(with_icon(icon::DOWNLOAD, &format!("{} aktualisieren", own.name)))).inner.clicked();
         }
     });
+    update
 }
 
 impl Page {
     pub fn new() -> Self {
-        Page { tunnel: None, code: String::new(), invited: false, error: None, copied: None }
+        Page { tunnel: None, own: OwnMod::default(), code: String::new(), invited: false, error: None, update_mod: false, copied: None }
+    }
+
+    pub fn set_mod(&self, own: Option<Mod>) {
+        *self.own.lock().unwrap() = own;
+    }
+
+    /// For Discord: whether the player hosts, how many play, and the link into the round.
+    pub fn round(&self) -> Option<(bool, usize, Option<String>)> {
+        let tunnel = self.tunnel.as_ref()?;
+        let playing = tunnel.visits().iter().filter(|v| v.found.get() == Some(&Found::Game) && v.over.get().is_none()).count();
+        Some((tunnel.hosting, playing, tunnel.code().map(|code| format!("{}{code}", invite::PAGE))))
     }
 
     pub fn busy(&self) -> bool {
@@ -182,13 +238,13 @@ impl Page {
             hint(ui, "Du bekommst einen Link für deine Mitspieler. Einen Port musst du nicht freigeben.");
             if primary(ui, hosting.is_none(), icon::CREW, "Sitzung hosten") {
                 self.error = None;
-                self.tunnel = Some(Tunnel::host());
+                self.tunnel = Some(Tunnel::host(self.own.clone()));
             }
             return;
         }
         let Some(tunnel) = &self.tunnel else { return };
         if let Some(code) = tunnel.code() {
-            status(ui, tunnel, &tunnel.peers());
+            self.update_mod |= status(ui, tunnel, &tunnel.peers(), self.own.lock().unwrap().as_ref());
             hint(ui, "1. Schick den Link deinen Mitspielern. Wer ihn hat, kommt in dein Spiel.");
             let link = format!("{}{code}", invite::PAGE);
             let copied = self.copied(&link);
@@ -227,7 +283,7 @@ impl Page {
             let ready = hosting.is_none() && !self.code.trim().is_empty();
             if primary(ui, ready, icon::CONNECT, "Verbinden") || enter && ready {
                 (self.error, self.invited) = (None, false);
-                match Tunnel::join(&self.code) {
+                match Tunnel::join(&self.code, self.own.clone()) {
                     Ok(tunnel) => self.tunnel = Some(tunnel),
                     Err(e) => self.error = Some(e),
                 }
@@ -239,7 +295,7 @@ impl Page {
         if peers.is_empty() {
             waiting(ui, "Verbinde mit dem Host");
         } else {
-            status(ui, tunnel, &peers);
+            self.update_mod |= status(ui, tunnel, &peers, self.own.lock().unwrap().as_ref());
             if !playing {
                 self.copy_field(ui, ADDRESS, 22.0);
             }
@@ -349,6 +405,20 @@ mod tests {
     }
 
     #[test]
+    fn who_has_to_update_is_said() {
+        let plays = |id: &str, version: Option<&str>| Mod { id: id.into(), name: id.into(), version: version.map(Into::into) };
+        let said = |hosting, own, theirs| fit(hosting, &own, &theirs);
+        let (old, new) = (|| plays("ELBMP", Some("0.7.1")), || plays("ELBMP", Some("0.7.10")));
+        assert_eq!(said(false, old(), new()), (Fit::UpdateHere, "Der Host hat ELBMP 0.7.10, du hast 0.7.1. Bring deine auf denselben Stand.".into()));
+        assert_eq!(said(true, new(), old()), (Fit::Wrong, "Dein Mitspieler hat ELBMP 0.7.1, du hast 0.7.10. Dort fehlt das Update.".into()));
+        assert!(said(false, new(), old()).1.ends_with("Beim Host fehlt das Update."));
+        assert_eq!(said(true, new(), new()), (Fit::Fine, "Ihr habt beide ELBMP 0.7.10.".into()));
+        assert_eq!(said(false, plays("AUBMP", None), new()).0, Fit::Wrong);
+        assert_eq!(said(false, plays("AUBMP", None), plays("AUBMP", None)).0, Fit::Fine);
+        assert_eq!(said(false, plays("AUBPlus", Some("0.7.1")), old()).0, Fit::Fine, "the same mod before its new id");
+    }
+
+    #[test]
     fn the_way_fits_with_four_players() {
         let ctx = egui::Context::default();
         window::style(&ctx);
@@ -357,7 +427,7 @@ mod tests {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.set_max_width(270.0);
                 width = ui.max_rect().width();
-                way(ui, "3: ", &Peer { direct: Some(false), delay: Duration::from_millis(188), received: 104_333_312, sent: 104_333_312 });
+                way(ui, "3: ", &Peer { direct: Some(false), delay: Duration::from_millis(188), received: 104_333_312, sent: 104_333_312, plays: None });
             });
             out.textures_delta.clear();
             found.clear();
