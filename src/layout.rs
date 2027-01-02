@@ -47,6 +47,17 @@ pub fn active(game_dir: &Path) -> bool {
     !list.is_empty() && list.iter().all(|(rel, placed)| is_placed(&data.join(rel), placed, rel.ends_with(".xml")))
 }
 
+/// Whether the mod brings another interface than the one the hub put into `Data`. Its own sheet for
+/// the loading bar comes from the game and says nothing about that.
+pub fn outdated(game_dir: &Path, mod_dir: &Path) -> bool {
+    let (list, source) = (load(game_dir), mod_dir.join(SOURCE));
+    let Some((page, _)) = read(&source.join(PAGE)).ok().and_then(|page| split(&page)) else { return false };
+    let files: Vec<_> = walk(&source).into_iter().filter(|rel| ![PAGE, SHEET].iter().any(|own| rel.eq_ignore_ascii_case(own))).collect();
+    let same_page = list.get(PAGE).is_some_and(|placed| sha256_reader(&encode(&page)[..]).is_ok_and(|sha| sha == placed.sha256));
+    let same = |rel: &String| list.get(rel).is_some_and(|placed| is_placed(&source.join(rel), placed, !rel.ends_with(".mpg")));
+    !(same_page && files.len() + 2 == list.len() && files.iter().all(same))
+}
+
 /// Whether the hub still keeps files of an install, complete or not.
 pub fn left_over(game_dir: &Path) -> bool {
     !load(game_dir).is_empty()
@@ -270,8 +281,12 @@ mod tests {
         assert!(sheet.contains("x=\"374\"") && sheet.contains("bar.dds"));
 
         // An update of the mod replaces the files, not what is kept of the game.
+        assert!(!outdated(&game, &elb));
+        write(&elb.join(SOURCE).join("UI/Game/Radar/radar.xml"), b"RADAR of the mod").unwrap();
+        assert!(active(&game) && outdated(&game, &elb), "same size, other content");
         write(&elb.join(SOURCE).join("UI/Game/Radar/radar.xml"), b"newer radar of the mod").unwrap();
         install(&game, &elb).unwrap();
+        assert!(!outdated(&game, &elb));
         assert_eq!(fs::read(data.join("UI/Game/Radar/radar.xml")).unwrap(), b"newer radar of the mod");
         assert!(read(&data.join(SHEET)).unwrap().contains("x=\"374\""));
 
@@ -297,6 +312,25 @@ mod tests {
         fs::write(&radar, "radar of an installer").unwrap();
         remove(&game).unwrap();
         assert_eq!(fs::read(&radar).unwrap(), b"radar of an installer");
+        let _ = fs::remove_dir_all(game.parent().unwrap());
+    }
+
+    #[test]
+    fn a_file_more_or_less_or_another_loading_page_is_an_update() {
+        let (game, elb) = bench("update");
+        let source = elb.join(SOURCE);
+        install(&game, &elb).unwrap();
+        write(&source.join("UI/Game/Supervisor/elb_pager.xml"), b"pager").unwrap();
+        assert!(outdated(&game, &elb));
+        install(&game, &elb).unwrap();
+        assert!(!outdated(&game, &elb));
+        fs::remove_file(source.join("UI/Game/Supervisor/elb_pager.xml")).unwrap();
+        assert!(outdated(&game, &elb));
+        install(&game, &elb).unwrap();
+        assert!(!game.join("Data/UI/Game/Supervisor/elb_pager.xml").exists());
+        write(&source.join(PAGE), &encode(&GAME.replace("black.dds", "blue.dds"))).unwrap();
+        assert!(outdated(&game, &elb));
+        assert!(!outdated(&game, &game.join("Mods/AUBMP")), "a mod without an interface has no newer one");
         let _ = fs::remove_dir_all(game.parent().unwrap());
     }
 

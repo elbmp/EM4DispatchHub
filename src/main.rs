@@ -241,6 +241,8 @@ struct AdapterApp {
     game_writable: bool,
     /// Elbstadt's own interface: in the game's `Data` or not, and whether the player wants it there.
     layout: bool,
+    /// It is there, but the chosen mod brings another one.
+    layout_old: bool,
     layout_wanted: bool,
     /// The rail shows only icons.
     narrow: bool,
@@ -338,6 +340,7 @@ impl AdapterApp {
             compat_failed: false,
             game_writable: false,
             layout: false,
+            layout_old: false,
             layout_wanted: read_setting(REG_LAYOUT, "1") != "0",
             narrow: read_setting(REG_NARROW, "0") == "1",
             layout_due: false,
@@ -501,7 +504,8 @@ impl AdapterApp {
         self.compat_failed = false;
         self.game_writable = exe.is_some() && game::writable(dir);
         self.gui = setup::is_game_dir(dir).then(|| setup::gui_state(dir));
-        self.layout = layout::active(dir);
+        self.check_layout();
+        let dir = Path::new(&self.game_dir);
         self.game_cfg = if matches!(self.game_dir_state, Pick::Ok) && !dir.join(gamecfg::FILE).is_file() {
             Err("Noch keine em4.cfg. Das Spiel legt sie beim ersten Start an.".into())
         } else {
@@ -1067,6 +1071,12 @@ impl AdapterApp {
         } else {
             None
         };
+        if self.layout_old {
+            let button = egui::Button::new(with_icon(icon::DOWNLOAD, "Elbstadt-GUI aktualisieren"));
+            if ui.add_enabled(lock.is_none(), button).on_disabled_hover_text(lock.unwrap_or_default()).clicked() {
+                self.set_layout(true);
+            }
+        }
         let label = if remove { with_icon(icon::TRASH, "Elbstadt-GUI deinstallieren") } else { with_icon(icon::DOWNLOAD, "Elbstadt-GUI installieren") };
         if ui.add_enabled(lock.is_none(), egui::Button::new(label)).on_disabled_hover_text(lock.unwrap_or_default()).clicked() {
             self.set_layout(!remove);
@@ -1087,6 +1097,7 @@ impl AdapterApp {
         };
         let gui = match (self.gui, self.layout) {
             (None, _) => no_exe,
+            (_, true) if self.layout_old => (theme::WARN, "GUI veraltet", "Die gewählte Mod bringt eine andere Elbstadt-GUI mit. Ohne Aktualisierung sitzt zum Beispiel der Melder falsch."),
             (_, true) => (theme::GOOD, "GUI installiert", "Das ist die Elbstadt-GUI."),
             (Some(Gui::Missing), false) => (theme::BAD, "Keine GUI installiert", "Das Spiel zeigt seine eigene Oberfläche."),
             (Some(_), false) => (theme::WARN, "Veraltete GUI installiert", "Die GUI von Auenburg, oder die von Elbstadt ist unvollständig."),
@@ -1122,6 +1133,13 @@ impl AdapterApp {
         }
     }
 
+    fn check_layout(&mut self) {
+        let game = Path::new(&self.game_dir);
+        self.layout = layout::active(game);
+        let ours = self.active().filter(|c| SUBMOD_IDS.contains(&c.mod_id.as_str()));
+        self.layout_old = self.layout && ours.is_some_and(|c| layout::outdated(game, &self.mods_dir().join(&c.folder)));
+    }
+
     pub fn set_layout(&mut self, on: bool) {
         let game = Path::new(&self.game_dir);
         let result = match self.layout_source() {
@@ -1129,7 +1147,7 @@ impl AdapterApp {
             Some(source) => layout::install(game, &source),
             None => Err("Keine installierte Version von Elbstadt bringt die GUI mit".into()),
         };
-        self.layout = layout::active(game);
+        self.check_layout();
         match result {
             Ok(()) => {
                 self.want_layout(on);
@@ -1463,7 +1481,7 @@ impl eframe::App for AdapterApp {
             if self.gui.is_some() {
                 self.gui = Some(setup::gui_state(Path::new(&self.game_dir)));
             }
-            self.layout = layout::active(Path::new(&self.game_dir));
+            self.check_layout();
             // Or the player's own change in Windows.
             self.compat = setup::game_exe(Path::new(&self.game_dir)).map(|exe| game::compat(&exe));
         }
