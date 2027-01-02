@@ -55,12 +55,19 @@ const ALWAYS_UPLOAD: &[&str] = &["e4mod.*"];
 /// Tool leftovers in the author's copy. Unlike LOCAL_ONLY they are not spared on players'
 /// disks, so the next update removes the ones older versions shipped. No "* - Kopie*":
 /// Bahn6.e4p uses "_gradientlight - Kopie.tga".
-const NOT_SHIPPED: &[&str] = &["**/Texture Studio Sicherung/**", "**/*.bak", "**/__pycache__/**"];
+/// EM4 reads only the folders below Scripts, files directly in it belong to the author's tools.
+const NOT_SHIPPED: &[&str] = &["**/Texture Studio Sicherung/**", "**/*.bak", "**/__pycache__/**", "Scripts/*", "**/.hubdontupload"];
+/// Keeps the folder it lies in, and all below, out of the published mod. In the mod's root it
+/// does nothing, or the whole mod would be gone.
+const SKIP_MARK: &str = "/.hubdontupload";
 
 /// A file counts as "base" when the AUBMP holds the same bytes anywhere, so a moved
 /// file isn't uploaded again.
 pub fn delta(mod_dir: &Path, base_dir: &Path, cache: &mut HashCache, progress: &dyn Fn(usize, usize)) -> std::io::Result<Delta> {
-    let mod_files: Vec<String> = mods::walk(mod_dir).into_iter().filter(|rel| !NOT_SHIPPED.iter().any(|p| mods::glob(p, rel))).collect();
+    let all = mods::walk(mod_dir);
+    let skipped: Vec<String> = all.iter().filter_map(|rel| rel.strip_suffix(SKIP_MARK)).map(|dir| format!("{dir}/")).collect();
+    let shipped = |rel: &&String| !NOT_SHIPPED.iter().any(|p| mods::glob(p, rel)) && !skipped.iter().any(|dir| rel.starts_with(dir));
+    let mod_files: Vec<String> = all.iter().filter(shipped).cloned().collect();
     let base_files = mods::walk(base_dir);
     let total = mod_files.len() + base_files.len();
     let mut hashed = 0;
@@ -1458,11 +1465,15 @@ mod tests {
         put("Sub/Models/Misc/streuer.bak", "alt");
         put("Sub/Scripts/__pycache__/build.cpython-312.pyc", "pyc");
         put("Sub/Textures/_gradient - Kopie.tga", "licht");
+        put("Sub/Scripts/logo.png", "logo");
+        put("Sub/Models/RTW/Entwürfe/.hubdontupload", "");
+        put("Sub/Models/RTW/Entwürfe/alt/skin.png", "entwurf");
+        put("Sub/.hubdontupload", "");
 
         let mut cache = HashCache::load(root.join("cache.json"));
         let d = delta(&root.join("Sub"), &root.join("AUBMP"), &mut cache, &|_, _| {}).unwrap();
         assert_eq!((d.same, d.changed, d.added, d.removed), (2, 1, 4, 1));
-        assert_eq!(d.files.len(), 7, "no .git, no LST.sync, no tool leftovers, but the Kopie a prototype uses");
+        assert_eq!(d.files.len(), 7, "no .git, no LST.sync, no tool leftovers, no marked folder, but the Kopie a prototype uses");
         let mut uploads: Vec<&str> = d.upload.iter().map(|u| u.0.as_str()).collect();
         uploads.sort();
         assert_eq!(
