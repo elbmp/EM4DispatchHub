@@ -23,6 +23,8 @@ jobs:
         shell: pwsh
       - run: .github/certum.test.ps1
         shell: pwsh
+      - run: .github/signed.test.ps1
+        shell: pwsh
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -35,7 +37,7 @@ jobs:
   release:
     needs: build
     runs-on: windows-latest
-    # Holds the Certum secrets and waits for the owner's approval.
+    # Waits for the owner's approval. Without Certum secrets in it .github/sign.ps1 has to run before that.
     environment: signing
     permissions:
       contents: write
@@ -64,7 +66,13 @@ jobs:
         env:
           CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
           CERTUM_SEED: ${{ secrets.CERTUM_SEED }}
-        run: .github/certum.ps1 -File target/release/EM4DispatchHub.exe
+        run: |
+          $exe = 'target/release/EM4DispatchHub.exe'
+          if ($env:CERTUM_EMAIL -or $env:CERTUM_SEED) { .github/certum.ps1 -File $exe; exit 0 }
+          gh release download '${{ github.ref_name }}' --pattern EM4DispatchHub.exe --dir signed
+          if ($LASTEXITCODE) { throw 'No Certum secrets and no signed exe in the draft. Run .github/sign.ps1, then this job again' }
+          .github/signed.ps1 -File signed/EM4DispatchHub.exe -Built $exe
+          Move-Item signed/EM4DispatchHub.exe $exe -Force
       # The hub only takes an exe signed with this key (update.rs). Checked against the key it carries:
       # a wrong secret would cut every hub off from all later versions.
       - name: Update signature
