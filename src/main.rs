@@ -1699,6 +1699,7 @@ fn main() -> eframe::Result {
     if link.is_some_and(invite::hand_over) {
         return Ok(());
     }
+    update::forget_shown_name();
     invite::register();
     settings::move_in();
     let publish = args.iter().any(|a| a == "--publish");

@@ -2,6 +2,11 @@
 
 Was hier unter einer Version steht, zeigt der Hub auf der Seite Neuigkeiten. Der Release-Workflow nimmt denselben Abschnitt für GitHub und Discord.
 
+## 2.16.13
+
+### Verbessert
+- Windows-Firewall und Browser fragen jetzt nach „EM4 Dispatch Hub“. Bei manchen stand dort noch der alte Name „aublst-adapter“.
+
 ## 2.16.12
 
 ### Neu

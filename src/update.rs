@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use base64::prelude::*;
 use serde_json::Value;
+use winreg::RegKey;
+use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
 
 use crate::adapter::{Level, Shared, log_error};
 use crate::mods::{Release, sha256_reader};
@@ -210,6 +212,16 @@ pub fn take_new_name() -> bool {
         let _ = fs::rename(&new, &exe);
     }
     started
+}
+
+/// Windows remembers what an exe calls itself by its path and doesn't look again after an update, so
+/// the firewall and browsers went on asking about "aublst-adapter".
+pub fn forget_shown_name() {
+    let names = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
+    let names = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(names, KEY_SET_VALUE);
+    if let (Ok(names), Ok(exe)) = (names, std::env::current_exe()) {
+        let _ = names.delete_value(format!("{}.FriendlyAppName", exe.display()));
+    }
 }
 
 /// Where an exe under an old name should go: beside it, unless something already sits there.
