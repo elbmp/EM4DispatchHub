@@ -721,9 +721,7 @@ impl AdapterApp {
             }
             (None, None) => return,
         };
-        // The folder is quoted only where needed, the game parses its command line itself.
-        let folder = if folder.contains(' ') { format!("\"{folder}\"") } else { folder };
-        if let Err(e) = game::start(&exe, &format!("-game -mod {folder}"), Path::new(&self.game_dir)) {
+        if let Err(e) = game::start(&exe, &folder, Path::new(&self.game_dir)) {
             self.fail(format!("{} lässt sich nicht starten: {e}", exe.display()));
         }
     }

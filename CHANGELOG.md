@@ -11,6 +11,7 @@ Was hier unter einer Version steht, zeigt der Companion auf der Seite Neuigkeite
 - Discord kann anzeigen, welche Mod du spielst und wie viele in deiner Runde sind. Wenn du hostest, geht auch ein Knopf „Mitspielen“ in deinem Profil. Beides ist aus, bis du es auf der Seite Spiel einschaltest.
 
 ### Verbessert
+- Steam zählt deine Spielzeit jetzt auch, wenn du über den Companion spielst. Dafür muss Steam laufen. Fragt Windows bei dir vor jedem Start nach Adminrechten, trag zuerst auf der Seite Spiel den XP-Modus ein.
 - Windows-Firewall und Browser fragen jetzt nach „EM4 Companion“. Bei manchen stand dort noch der alte Name „aublst-adapter“.
 
 ## 2.16.12
